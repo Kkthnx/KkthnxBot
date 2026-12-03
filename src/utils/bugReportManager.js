@@ -551,7 +551,9 @@ async function handleExtraModal(interaction) {
     const draft = takeDraft(interaction.user.id);
     if (!draft) return interaction.reply(ephemeral('That form expired. Press Report a bug to start again.'));
     draft.luaError = interaction.fields.getTextInputValue(FIELD.lua).trim().slice(0, LIMIT.lua);
-    draft.context = (interaction.fields.getTextInputValue(FIELD.context) || '').trim().slice(0, LIMIT.context);
+    // A form opened before this field existed has no value for it.
+    const contextField = interaction.fields.fields?.get(FIELD.context);
+    draft.context = String(contextField?.value || '').trim().slice(0, LIMIT.context);
     const files = interaction.fields.getUploadedFiles(FIELD.shot);
     const shot = files && files.first();
     if (shot && String(shot.contentType || '').startsWith('image/')) draft.screenshotUrl = shot.url;

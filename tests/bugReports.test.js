@@ -438,3 +438,26 @@ describe('game context and grouping', () => {
         expect(bug.rankSimilar('Tracker vanished', others, 3, [])).toEqual([]);
     });
 });
+
+describe('second form', () => {
+    test('a form opened before the context field existed still goes through', async () => {
+        bug.putDraft('u5', { flavor: 'retail', summary: 's', steps: '', gameVersion: '', addonVersion: '1' });
+        const missing = id => { throw new Error(`no field ${id}`); };
+        const i = {
+            customId: bug.ID.extraModal,
+            user: { id: 'u5' },
+            guild: { channels: { cache: new Map() } },
+            fields: {
+                fields: new Map([['bug_lua', { value: '' }]]),
+                getTextInputValue: id => (id === 'bug_lua' ? '' : missing(id)),
+                getUploadedFiles: () => null,
+            },
+            isFromMessage: () => true,
+            update: jest.fn(async () => {}),
+            editReply: jest.fn(async () => {}),
+        };
+        await bug.handleBugModal(i);
+        // No forum in this test, so it stops at the setup message, past the field reads.
+        expect(i.editReply.mock.calls[0][0].content).toMatch(/not set up/);
+    });
+});
