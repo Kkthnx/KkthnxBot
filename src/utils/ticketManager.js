@@ -179,7 +179,7 @@ function buildModal(type) {
             new ActionRowBuilder().addComponents(new TextInputBuilder()
                 .setCustomId(INPUT.version).setLabel('KkthnxUI version and game flavor')
                 .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(VERSION_MAX)
-                .setPlaceholder('For example 11.1.1, Retail')),
+                .setPlaceholder('For example 11.1.1, Retail or Forever')),
         );
 }
 

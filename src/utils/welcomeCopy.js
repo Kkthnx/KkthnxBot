@@ -23,7 +23,7 @@ function channelRef(guild, name) {
  */
 function helpChannels(guild) {
     const has = name => Boolean(guild.channels.cache.find(ch => ch.name === name));
-    const split = ['help-retail', 'help-classic'].filter(has);
+    const split = ['help-retail', 'help-forever'].filter(has);
     if (split.length) return split.map(name => channelRef(guild, name)).join(' or ');
     return channelRef(guild, 'help');
 }

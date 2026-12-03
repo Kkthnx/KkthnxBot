@@ -51,7 +51,11 @@ const FIELD = {
     flavor: 'bug_flavor', game: 'bug_game', addon: 'bug_addon', summary: 'bug_summary',
     steps: 'bug_steps', lua: 'bug_lua', shot: 'bug_shot', context: 'bug_context',
 };
-const FLAVORS = { retail: 'Retail', classic: 'Classic' };
+// KkthnxUI supports Retail and Forever, from one package with one version.
+const FLAVORS = { retail: 'Retail', forever: 'Forever' };
+// Reports filed before Forever replaced Classic keep their old label.
+const FLAVOR_LABELS = { ...FLAVORS, classic: 'Classic' };
+const flavorLabel = flavor => FLAVOR_LABELS[flavor] || 'Unknown';
 
 const LIMIT = { version: 40, summary: 1000, steps: 1000, lua: 4000, context: 300 };
 const TITLE_MAX = 90;
@@ -90,7 +94,7 @@ function initialStatus(report) {
 
 function postTitle(report) {
     const oneLine = report.summary.replace(/\s+/g, ' ').trim();
-    const head = `#${report.number} [${FLAVORS[report.flavor]}] `;
+    const head = `#${report.number} [${flavorLabel(report.flavor)}] `;
     const room = TITLE_MAX - head.length;
     return head + (oneLine.length > room ? `${oneLine.slice(0, room - 1).trimEnd()}…` : oneLine);
 }
@@ -104,7 +108,7 @@ function pickTags(availableTags, names) {
 const STATUS_TAG = { new: 'New', needs_info: 'Needs Info', filed: 'Filed', fixed: 'Fixed', closed: 'Closed', rejected: 'Closed' };
 
 function tagNamesFor(report) {
-    return [FLAVORS[report.flavor], STATUS_TAG[report.status]].filter(Boolean);
+    return [FLAVOR_LABELS[report.flavor], STATUS_TAG[report.status]].filter(Boolean);
 }
 
 /** Extension from an image URL, so a JPEG is not re-uploaded as .png. */
@@ -133,7 +137,7 @@ function contextLines(report) {
 /** The GitHub issue, in the same shape as the forum post. */
 function buildIssue(report, { postUrl } = {}) {
     const lines = [
-        `**Flavor:** ${FLAVORS[report.flavor]}`,
+        `**Flavor:** ${flavorLabel(report.flavor)}`,
         `**Game version:** ${report.gameVersion || 'not given'}`,
         `**KkthnxUI version:** ${report.addonVersion || 'not given'}`,
     ];
@@ -146,7 +150,7 @@ function buildIssue(report, { postUrl } = {}) {
     if (report.screenshotUrl) lines.push('', 'A screenshot is attached to the Discord post.');
     if (postUrl) lines.push('', `Reported on Discord: ${postUrl}`);
     return {
-        title: `[${FLAVORS[report.flavor]}]${report.module ? ` ${report.module}:` : ''} ${report.summary.replace(/\s+/g, ' ').trim().slice(0, 120)}`,
+        title: `[${flavorLabel(report.flavor)}]${report.module ? ` ${report.module}:` : ''} ${report.summary.replace(/\s+/g, ' ').trim().slice(0, 120)}`,
         body: lines.join('\n'),
         labels: ['bug'],
     };
@@ -281,7 +285,7 @@ function buildReportMessage(report) {
     const embed = brandedEmbed({ color: COLORS.danger, footer: footerFor(`Bug #${report.number}`) })
         .setTitle(`Bug #${report.number}`)
         .addFields(
-            { name: 'Flavor', value: FLAVORS[report.flavor], inline: true },
+            { name: 'Flavor', value: flavorLabel(report.flavor), inline: true },
             { name: 'Game version', value: report.gameVersion || 'Not given', inline: true },
             { name: 'KkthnxUI version', value: report.addonVersion || 'Not given', inline: true },
             { name: 'What happened', value: report.summary.slice(0, 1024) },
@@ -359,7 +363,7 @@ async function openWizard(interaction) {
 async function handleMainModal(interaction) {
     const f = interaction.fields;
     const flavor = f.getStringSelectValues(FIELD.flavor)[0];
-    if (!FLAVORS[flavor]) return interaction.reply(ephemeral('Pick Retail or Classic and try again.'));
+    if (!FLAVORS[flavor]) return interaction.reply(ephemeral('Pick Retail or Forever and try again.'));
 
     putDraft(interaction.user.id, {
         flavor,
@@ -517,7 +521,7 @@ async function fileReport(interaction, draft) {
     await logModAction({
         guild, moderator: user, title: `Bug #${report.number} reported`,
         fields: [
-            { name: 'Flavor', value: FLAVORS[report.flavor], inline: true },
+            { name: 'Flavor', value: flavorLabel(report.flavor), inline: true },
             { name: 'Post', value: `<#${thread.id}>`, inline: true },
         ],
     });

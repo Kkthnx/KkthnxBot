@@ -153,7 +153,7 @@ describe('outdated version nudge', () => {
         'kkthnxui 11.1.1 is great',
         'kkthnxui on 12.0.7 is broken',
         'my game is on 11.0.2',
-        'kkthnxui forever 4.2 bug',
+        'kkthnxui classic 4.2 bug',
         'kkthnxui 2.5 from years ago',
     ])('no nudge: %s', (text) => {
         expect(auto.outdatedVersionIn(text, 'v11.1.1')).toBeNull();
@@ -253,4 +253,8 @@ describe('handleAutoAnswer with a version', () => {
         expect(await auto.handleAutoAnswer(message, { AUTO_ANSWER_CHANNEL_IDS: CH })).toBe(true);
         expect(reply.mock.calls[0][0].content).toContain('The latest is **11.1.1**');
     });
+});
+
+test('Forever shares the Retail version line, so an old Forever version gets the nudge', () => {
+    expect(auto.outdatedVersionIn('kkthnxui forever 11.0.5 bags broken', 'v11.1.1')).toBe('11.0.5');
 });

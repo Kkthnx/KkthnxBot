@@ -14,7 +14,8 @@ const bugReportSchema = new mongoose.Schema({
     number: { type: Number, required: true },
     reporterId: { type: String, required: true },
 
-    flavor: { type: String, enum: ['retail', 'classic'], required: true },
+    // classic is only on reports filed before Forever replaced it.
+    flavor: { type: String, enum: ['retail', 'forever', 'classic'], required: true },
     gameVersion: { type: String, default: '' },
     addonVersion: { type: String, default: '' },
     summary: { type: String, required: true },

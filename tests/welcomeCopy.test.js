@@ -21,7 +21,7 @@ describe('welcome copy', () => {
     });
 
     test('links both flavor channels when they exist', () => {
-        const guild = guildWith(['help-retail', 'help-classic']);
+        const guild = guildWith(['help-retail', 'help-forever']);
         expect(helpChannels(guild)).toBe('<#100000000000000000> or <#100000000000000001>');
     });
 

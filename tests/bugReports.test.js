@@ -60,7 +60,13 @@ describe('pure helpers', () => {
     test('tags are matched by name and missing ones are skipped', () => {
         const available = [{ id: '1', name: 'Retail' }, { id: '2', name: 'needs info' }, { id: '3', name: 'Fixed' }];
         expect(bug.pickTags(available, bug.tagNamesFor({ flavor: 'retail', status: 'needs_info' }))).toEqual(['1', '2']);
-        expect(bug.pickTags(available, bug.tagNamesFor({ flavor: 'classic', status: 'fixed' }))).toEqual(['3']);
+        expect(bug.pickTags(available, bug.tagNamesFor({ flavor: 'forever', status: 'fixed' }))).toEqual(['3']);
+    });
+
+    test('old Classic reports keep their label, new ones are Retail or Forever', () => {
+        expect(bug.postTitle({ ...REPORT, flavor: 'classic', summary: 'x' })).toBe('#3 [Classic] x');
+        expect(bug.postTitle({ ...REPORT, flavor: 'forever', summary: 'x' })).toBe('#3 [Forever] x');
+        expect(Object.keys(bug.FLAVORS)).toEqual(['retail', 'forever']);
     });
 
     test('closed issues map to fixed only when completed', () => {
@@ -117,7 +123,7 @@ describe('builders', () => {
         const json = bug.buildMainModal().toJSON();
         expect(json.components).toHaveLength(5);
         for (const c of json.components) expect(c.label.length).toBeLessThanOrEqual(45);
-        expect(json.components[0].component.options.map(o => o.value)).toEqual(['retail', 'classic']);
+        expect(json.components[0].component.options.map(o => o.value)).toEqual(['retail', 'forever']);
     });
 
     test('report message attaches a long Lua error as a file and pings only the reporter', () => {

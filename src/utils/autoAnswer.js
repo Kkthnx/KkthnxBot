@@ -150,8 +150,9 @@ function decide(text, tags) {
 // The message has to name the addon, so a WoW patch number ("on 12.0.7")
 // never reads as a KkthnxUI version.
 const ADDON_NAMED_RE = /\bkkthnx\s*ui\b|\bkkthnx\b|\b(?:ui|addon) version\b|\bversion of (?:the )?(?:ui|addon)\b/i;
-// Forever and the Classic editions number their releases separately.
-const OTHER_EDITION_RE = /\bforever\b|\bclassic\b|\bera\b|\bcata\b|\bmists\b|\bmop\b|\bwrath\b|\btbc\b/i;
+// Retail and Forever share one package and one version. Other editions are
+// not supported, so a version next to their name is not ours to judge.
+const OTHER_EDITION_RE = /\bclassic\b|\bera\b|\bcata\b|\bmists\b|\bmop\b|\bwrath\b|\btbc\b/i;
 const VERSION_RE = /\bv?(\d{1,3})\.(\d{1,3})(?:\.(\d{1,4}))?\b/g;
 
 function parseVersion(text) {

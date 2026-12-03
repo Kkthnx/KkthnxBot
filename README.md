@@ -57,7 +57,7 @@ View Channels, Send Messages, Send Messages in Threads, Create Public Threads, E
 Run these as someone with Manage Server.
 
 1. `/settings set modLogChannelId <id>` for infractions, tickets, appeals and the audit log.
-2. Make `bug-reports` a forum channel with the tags Retail, Classic, New, Needs Info, Filed, Fixed and Closed. Members should be able to reply in posts but not create them, so every report goes through the wizard.
+2. Make `bug-reports` a forum channel with the tags Retail, Forever, New, Needs Info, Filed, Fixed and Closed. Members should be able to reply in posts but not create them, so every report goes through the wizard.
 3. Fill in the ticket, bug and changelog IDs in `.env`, then restart.
 4. `/ticket panel` in `create-ticket`, and `/bug panel` to pin the Report a bug post in the forum.
 5. `/tag create name:install` with the install steps, plus any FAQ entries.

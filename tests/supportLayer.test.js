@@ -134,6 +134,7 @@ describe('support embeds', () => {
         expect(json.description).toContain('https://cf');
         expect(json.description).toContain('https://github.com/o/r/releases');
         expect(json.description).toContain('KkthnxUI-11.1.1.zip');
+        expect(json.description).toContain('both Retail and Forever');
         expect(json.footer.text).toBe('KkthnxUI');
     });
 

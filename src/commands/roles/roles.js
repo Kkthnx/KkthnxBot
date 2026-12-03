@@ -30,7 +30,7 @@ function randomColor() {
 const PRESETS = {
     version: [
         { name: 'Retail', emoji: '🟦', description: 'You play Retail, helpers answer for that build' },
-        { name: 'Classic', emoji: '🟫', description: 'You play a Classic flavor' },
+        { name: 'Forever', emoji: '🟫', description: 'You play WoW Forever, helpers answer for that build' },
     ],
     pings: [
         { name: 'Release Pings', emoji: '📦', description: 'Pinged when a new KkthnxUI release ships' },
@@ -122,7 +122,7 @@ module.exports = {
             .setDescription('(Admin) Auto-create a starter pack of roles + add them to the menu')
             .addStringOption(o => o.setName('pack').setDescription('Which starter pack').setRequired(true)
                 .addChoices(
-                    { name: 'version (Retail, Classic)', value: 'version' },
+                    { name: 'version (Retail, Forever)', value: 'version' },
                     { name: 'pings (Release Pings, Beta Pings)', value: 'pings' },
                     { name: 'classes (one per class)', value: 'classes' },
                 )))

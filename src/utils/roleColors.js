@@ -12,7 +12,7 @@
 
 const MAP = {
     // Game version
-    'retail': '#3fa7ff', 'classic': '#c9a15b',
+    'retail': '#3fa7ff', 'forever': '#c9a15b',
 
     // Ping and utility roles
     'release pings': '#5cc8ff', 'beta pings': '#b483ff',

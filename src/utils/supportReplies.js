@@ -35,6 +35,9 @@ function buildReleaseEmbed(release, settings = supportSettings()) {
     const ts = unixTime(release.publishedAt);
     const lines = [];
     if (ts) lines.push(`Released <t:${ts}:D> (<t:${ts}:R>)`);
+    // One package covers both games, so members on Forever don't hunt for a
+    // separate build.
+    lines.push('One download for both Retail and Forever.');
     lines.push(linkLines(release, settings));
     embed.setDescription(lines.join('\n'));
     return embed;
