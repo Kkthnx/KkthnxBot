@@ -6,23 +6,36 @@
  */
 
 const { SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags, InteractionContextType } = require('discord.js');
+const { unlockChannel } = require('../../utils/channelLock');
+const { logModAction } = require('../../utils/moderationManager');
 
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('unlock')
-        .setDescription('Unlock a previously locked channel')
+        .setDescription('Unlock a channel locked with /lock')
         .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
         .setContexts(InteractionContextType.Guild)
         .addChannelOption(o => o.setName('channel').setDescription('Channel (defaults to here)').addChannelTypes(ChannelType.GuildText).setRequired(false)),
 
     async execute(interaction) {
         const channel = interaction.options.getChannel('channel') || interaction.channel;
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+        let result;
         try {
-            // Reset the override so the role's normal permission applies again.
-            await channel.permissionOverwrites.edit(interaction.guild.roles.everyone, { SendMessages: null }, { reason: `Unlocked by ${interaction.user.tag}` });
-            return interaction.reply({ content: `🔓 Unlocked ${channel}, members can send messages again.`, flags: MessageFlags.Ephemeral });
+            result = await unlockChannel(channel, `Unlocked by ${interaction.user.tag}`);
         } catch (err) {
-            return interaction.reply({ content: `Failed to unlock: ${err.message}`, flags: MessageFlags.Ephemeral });
+            return interaction.editReply(`Failed to unlock: ${err.message}`);
         }
+        if (result === 'not-locked') {
+            return interaction.editReply(`${channel} was not locked with \`/lock\`, so I won't guess its old permissions. Change them in the channel settings.`);
+        }
+
+        await channel.send({ content: '🔓 This channel is unlocked.', allowedMentions: { parse: [] } }).catch(() => {});
+        await logModAction({
+            guild: interaction.guild, moderator: interaction.user, title: 'Channel unlocked',
+            fields: [{ name: 'Channel', value: `<#${channel.id}>`, inline: true }],
+        });
+        return interaction.editReply(`🔓 Unlocked ${channel}. Its permissions are back to what they were before the lock.`);
     },
 };

@@ -17,6 +17,7 @@ const Tag = require('../database/TagSchema');
 const ReactionRole = require('../database/ReactionRoleSchema');
 const Ticket = require('../database/TicketSchema');
 const BugReport = require('../database/BugReportSchema');
+const Unanswered = require('../database/UnansweredSchema');
 const { invalidateGuildConfig } = require('../utils/guildConfigCache');
 const logger = require('../utils/logger');
 
@@ -39,7 +40,7 @@ module.exports = {
         const filter = { guildId: guild.id };
         const models = [
             BotState, GuildConfig, Infraction, Reminder, Giveaway, Suggestion, Starboard,
-            TempBan, Tag, ReactionRole, Ticket, BugReport,
+            TempBan, Tag, ReactionRole, Ticket, BugReport, Unanswered,
         ];
 
         try {

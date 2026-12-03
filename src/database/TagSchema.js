@@ -14,6 +14,9 @@ const tagSchema = new mongoose.Schema({
     content: { type: String, required: true },
     authorId: { type: String, required: true },
     uses: { type: Number, default: 0 },
+    // Feedback on automatic answers that used this entry.
+    helpful: { type: Number, default: 0 },
+    notHelpful: { type: Number, default: 0 },
 }, { timestamps: true });
 
 tagSchema.index({ guildId: 1, name: 1 }, { unique: true });

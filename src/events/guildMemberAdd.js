@@ -101,7 +101,7 @@ module.exports = {
             try {
                 const dmEmbed = brandedEmbed({ color: COLORS.success, footer: BRAND.footer })
                     .setTitle(`Welcome to the ${BRAND.community} server`)
-                    .setDescription(welcomeText(member.guild));
+                    .setDescription(welcomeText(member.guild, { gate: Boolean(guildConfig.verifyRoleId) }));
                 await member.send({ embeds: [dmEmbed] });
             } catch {
                 // Closed DMs are normal.

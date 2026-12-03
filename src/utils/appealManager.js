@@ -28,6 +28,9 @@ async function handleAppealSubmit(interaction) {
         return interaction.reply({ content: "That doesn't look like a user ID.", flags: MessageFlags.Ephemeral });
     }
 
+    // A user lookup, a history query and a post run before the answer, which
+    // can pass the 3 seconds Discord allows, so acknowledge first.
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const targetUser = await interaction.client.users.fetch(targetId).catch(() => null);
     const history = await Infraction.find({ guildId: interaction.guild.id, userId: targetId })
         .sort({ createdAt: -1 })
@@ -41,7 +44,7 @@ async function handleAppealSubmit(interaction) {
     try {
         const channel = await getModLogChannel(interaction.guild);
         if (!channel) {
-            return interaction.reply({ content: 'No mod-log channel is configured, so there is nowhere to send this.', flags: MessageFlags.Ephemeral });
+            return interaction.editReply('No mod-log channel is configured, so there is nowhere to send this.');
         }
 
         const embed = brandedEmbed({ color: COLORS.accent, footer: footerFor('Appeals') })
@@ -55,10 +58,10 @@ async function handleAppealSubmit(interaction) {
         await channel.send({ embeds: [embed] });
     } catch (err) {
         logger.error('Failed to post appeal:', err);
-        return interaction.reply({ content: 'Failed to file the appeal, try again.', flags: MessageFlags.Ephemeral });
+        return interaction.editReply('Failed to file the appeal, try again.');
     }
 
-    return interaction.reply({ content: 'Appeal filed. The mods will review it.', flags: MessageFlags.Ephemeral });
+    return interaction.editReply('Appeal filed. The mods will review it.');
 }
 
 module.exports = { APPEAL_MODAL_ID, APPEAL_USER_ID_INPUT, APPEAL_STATEMENT_INPUT, handleAppealSubmit };

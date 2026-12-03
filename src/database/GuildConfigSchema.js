@@ -24,6 +24,18 @@ const luaFixSchema = new mongoose.Schema({
     tag: { type: String, required: true },
 }, { _id: false });
 
+// A channel /lock closed, with what @everyone had for each permission it
+// changed (true allow, false deny, null neutral) so /unlock puts it back.
+const lockedChannelSchema = new mongoose.Schema({
+    channelId: { type: String, required: true },
+    previous: {
+        SendMessages: { type: Boolean, default: null },
+        SendMessagesInThreads: { type: Boolean, default: null },
+        CreatePublicThreads: { type: Boolean, default: null },
+    },
+    lockedAt: { type: Date, default: Date.now },
+}, { _id: false });
+
 const guildConfigSchema = new mongoose.Schema({
     guildId: { type: String, required: true, unique: true },
     announcementsChannelId: { type: String, default: null },
@@ -73,12 +85,13 @@ const guildConfigSchema = new mongoose.Schema({
     starboardThreshold: { type: Number, default: 3 },
     starboardEmoji: { type: String, default: '⭐' },
 
-    // 18+ verification gate. When set, joining no longer hands out the
+    // Rules gate. When set, joining no longer hands out the
     // automatic member role, clicking the panel button grants this one instead.
     verifyRoleId: { type: String, default: null },
 
     // Suggestion board channel.
     suggestionChannelId: { type: String, default: null },
+    lockedChannels: { type: [lockedChannelSchema], default: [] },
 }, { timestamps: true });
 
 module.exports = mongoose.model('GuildConfig', guildConfigSchema);

@@ -35,15 +35,21 @@ async function processDueReminders(client) {
 
         const content = `⏰ <@${claimed.userId}>, you asked me to remind you: **${claimed.message}**`;
         const channel = client.channels.cache.get(claimed.channelId);
-        try {
-            if (channel) {
+        let delivered = false;
+        if (channel) {
+            try {
                 await channel.send({ content, allowedMentions: { users: [claimed.userId] } });
-            } else {
-                const user = await client.users.fetch(claimed.userId).catch(() => null);
-                if (user) await user.send(content).catch(() => {});
+                delivered = true;
+            } catch (err) {
+                // The row is already gone, so a channel the bot lost access to
+                // used to drop the reminder. Fall back to a DM instead.
+                logger.warn(`[REMIND] Channel post for reminder ${claimed._id} failed (${err.message}), trying a DM.`);
             }
-        } catch (err) {
-            logger.warn(`[REMIND] Failed to deliver reminder ${claimed._id}: ${err.message}`);
+        }
+        if (!delivered) {
+            const user = await client.users.fetch(claimed.userId).catch(() => null);
+            const sent = user ? await user.send(content).then(() => true, () => false) : false;
+            if (!sent) logger.warn(`[REMIND] Could not deliver reminder ${claimed._id} to ${claimed.userId}.`);
         }
     }
 }

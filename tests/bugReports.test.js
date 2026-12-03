@@ -12,6 +12,7 @@ jest.mock('../src/database/BugReportSchema', () => ({
     findOneAndUpdate: jest.fn(),
     updateOne: jest.fn(async () => ({})),
     find: jest.fn(),
+    findOne: jest.fn(),
 }));
 jest.mock('../src/database/BotStateSchema', () => ({ findOneAndUpdate: jest.fn(async () => ({ bugSeq: 3 })) }));
 jest.mock('../src/utils/auditLog', () => ({ getModLogChannel: jest.fn(async () => null) }));
@@ -189,6 +190,14 @@ describe('staff review', () => {
         expect(i.followUp.mock.calls[0][0].content).toMatch(/still open/);
     });
 
+    test('a GitHub failure explains what to fix', async () => {
+        BugReport.findOneAndUpdate.mockReturnValue(lean(REPORT));
+        gh.createIssue.mockRejectedValue(Object.assign(new Error('GitHub API 403'), { status: 403 }));
+        const i = reviewInteraction();
+        await bug.handleReview(i, true);
+        expect(i.followUp.mock.calls[0][0].content).toMatch(/Issues: Read and write/);
+    });
+
     test('reject never calls GitHub', async () => {
         BugReport.findOneAndUpdate.mockReturnValue(lean(REPORT));
         const i = reviewInteraction({ id: 'bug:reject:r1' });
@@ -225,9 +234,77 @@ describe('GitHub close sync', () => {
         expect(BugReport.updateOne.mock.calls[0][2]).toEqual({ timestamps: false });
     });
 
+    test('a failed check also moves the report back, so it cannot block the rest', async () => {
+        findReturns([filed]);
+        gh.getIssueState.mockRejectedValue(Object.assign(new Error('GitHub API 404'), { status: 404 }));
+        await bug.syncFiledIssues(client(null));
+        expect(BugReport.updateOne).toHaveBeenCalledWith({ _id: 'r1' }, { $set: { updatedAt: expect.any(Date) } }, { timestamps: false });
+    });
+
     test('does nothing without a token', async () => {
         gh.hasToken.mockReturnValue(false);
         await bug.syncFiledIssues(client(null));
         expect(BugReport.find).not.toHaveBeenCalled();
     });
 });
+
+describe('githubFailureHint', () => {
+    test('maps each status to what the owner should change', () => {
+        expect(bug.githubFailureHint({ status: 401 }, 'o/r')).toMatch(/rejected the token/);
+        expect(bug.githubFailureHint({ status: 403 }, 'o/r')).toMatch(/Issues: Read and write/);
+        expect(bug.githubFailureHint({ status: 404 }, 'o/r')).toMatch(/cannot see o\/r/);
+        expect(bug.githubFailureHint({ status: 500, message: 'GitHub API 500' }, 'o/r')).toBe('GitHub API 500');
+    });
+});
+
+describe('Needs Info follow-ups', () => {
+    const LUA = 'Message: Interface/AddOns/KkthnxUI/Modules/Bags.lua:12: attempt to index a nil value' + '\n' + 'Stack: ...';
+    const env = { BUG_FORUM_CHANNEL_ID: 'forum' };
+    const draftEdit = jest.fn(async () => {});
+    function reply({ content = '', images = [], parentId = 'forum' } = {}) {
+        const attachments = new Map(images.map((url, n) => [String(n), { url, contentType: 'image/png' }]));
+        const thread = { archived: false, parent: { availableTags: [{ id: 'n', name: 'New' }, { id: 'r', name: 'Retail' }] }, setAppliedTags: jest.fn(async () => {}), send: jest.fn(async () => {}) };
+        return {
+            content, attachments, channelId: 't1', channel: { parentId },
+            guild: { id: 'g', channels: { fetch: jest.fn(async () => thread), cache: new Map([['review', { messages: { edit: draftEdit } }]]) } },
+            thread,
+        };
+    }
+    const needsInfo = { ...REPORT, status: 'needs_info', draftChannelId: 'review', draftMessageId: 'd1' };
+
+    test('plain chat in a bug post never touches the database', async () => {
+        expect(await bug.noteBugReply(reply({ content: 'same here' }), env)).toBe(false);
+        expect(BugReport.findOne).not.toHaveBeenCalled();
+    });
+
+    test('messages outside the bug forum are ignored', async () => {
+        expect(await bug.noteBugReply(reply({ content: LUA, parentId: 'other' }), env)).toBe(false);
+        expect(BugReport.findOne).not.toHaveBeenCalled();
+    });
+
+    test('a pasted Lua error fills the report, retags it New and refreshes the draft', async () => {
+        BugReport.findOne.mockReturnValue({ lean: async () => needsInfo });
+        BugReport.findOneAndUpdate.mockReturnValue({ lean: async () => ({ ...needsInfo, status: 'new', luaError: LUA }) });
+        const msg = reply({ content: LUA });
+        expect(await bug.noteBugReply(msg, env)).toBe(true);
+        const [filter, update] = BugReport.findOneAndUpdate.mock.calls[0];
+        expect(filter).toEqual({ _id: 'r1', status: 'needs_info' });
+        expect(update.$set).toEqual({ status: 'new', luaError: LUA });
+        expect(msg.thread.setAppliedTags).toHaveBeenCalledWith(['r', 'n']);
+        expect(draftEdit).toHaveBeenCalledWith('d1', expect.objectContaining({ embeds: expect.any(Array) }));
+    });
+
+    test('a screenshot counts, and an existing error is never replaced', async () => {
+        BugReport.findOne.mockReturnValue({ lean: async () => ({ ...needsInfo, luaError: 'first' }) });
+        BugReport.findOneAndUpdate.mockReturnValue({ lean: async () => ({ ...needsInfo, status: 'new' }) });
+        await bug.noteBugReply(reply({ content: LUA, images: ['https://cdn/x.png'] }), env);
+        expect(BugReport.findOneAndUpdate.mock.calls[0][1].$set).toEqual({ status: 'new', screenshotUrl: 'https://cdn/x.png' });
+    });
+
+    test('a report that is not Needs Info is left alone', async () => {
+        BugReport.findOne.mockReturnValue({ lean: async () => null });
+        expect(await bug.noteBugReply(reply({ content: LUA }), env)).toBe(false);
+        expect(BugReport.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+});
+

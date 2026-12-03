@@ -15,6 +15,9 @@ const logger = require('./logger');
 
 const MOD_FOOTER = footerFor('Moderation');
 
+// Every infraction auto-mod writes has a reason starting with this (autoMod.js).
+const AUTOMOD_REASON_RE = /^Auto-mod:/;
+
 /** The base embed every moderation message shares. */
 function modEmbed() {
     return brandedEmbed({ color: COLORS.danger, footer: MOD_FOOTER });
@@ -240,12 +243,17 @@ async function checkStrikeEscalation({ guild, member, targetUser, moderator }) {
 
     const windowDays = cfg.strikeWindowDays ?? 30;
     const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
-    const recentWarns = await Infraction.countDocuments({
+    const query = {
         guildId: guild.id,
         userId: targetUser.id,
         type: 'warn',
         createdAt: { $gte: since },
-    });
+    };
+    // With autoModStrikes off only moderator warns count. Auto-mod warns used to
+    // be counted anyway, so two filter hits plus one moderator warn tripped the
+    // automatic action on a server that had opted out.
+    if (!cfg.autoModStrikes) query.reason = { $not: AUTOMOD_REASON_RE };
+    const recentWarns = await Infraction.countDocuments(query);
     if (recentWarns < threshold) return null;
 
     const action = cfg.strikeAction || 'timeout';
@@ -293,6 +301,7 @@ module.exports = {
     countInfractions,
     checkStrikeEscalation,
     auditReason,
+    AUTOMOD_REASON_RE,
     ACTION_VERB,
     RECORD_FAILED_NOTE,
     MOD_FOOTER,

@@ -108,13 +108,14 @@ function closeInteraction({ userId = 'u1', staff = false } = {}) {
     return {
         channelId: 'c1',
         channel,
-        guild: { id: 'g', name: 'KkthnxUI', channels: { cache: new Map() } },
+        guild: { id: 'g', name: 'KkthnxUI', channels: { cache: new Map() }, client: { users: { fetch: jest.fn(async () => opener) } } },
         user: { id: userId, tag: userId },
         member: { permissions: { has: () => staff }, roles: { cache: new Map() } },
         reply: jest.fn(async () => {}),
         followUp: jest.fn(async () => {}),
     };
 }
+const opener = { send: jest.fn(async () => {}) };
 
 describe('closeTicket', () => {
     test('a stranger cannot close someone else\'s ticket', async () => {
@@ -204,5 +205,120 @@ describe('opening', () => {
         await tm.handleTicketButton(i);
         expect(i.showModal).not.toHaveBeenCalled();
         expect(Ticket.findOne).not.toHaveBeenCalled();
+    });
+});
+
+describe('transcript copy for the member', () => {
+    test('a closed ticket DMs the opener the transcript', async () => {
+        jest.useFakeTimers();
+        Ticket.findOne.mockReturnValue(lean(OPEN));
+        Ticket.findOneAndUpdate.mockReturnValue(lean({ ...OPEN, status: 'closed' }));
+        getModLogChannel.mockResolvedValue({ send: jest.fn(async () => {}) });
+        const i = closeInteraction();
+        await tm.closeTicket(i, 'solved');
+        expect(i.guild.client.users.fetch).toHaveBeenCalledWith('u1');
+        expect(opener.send.mock.calls[0][0].files[0].name).toBe('ticket-0007.txt');
+        jest.runAllTimers();
+        jest.useRealTimers();
+    });
+
+    test('closed DMs never fail the close', async () => {
+        const guild = { name: 'KkthnxUI', client: { users: { fetch: async () => ({ send: async () => { throw new Error('50007'); } }) } } };
+        expect(await tm.sendTranscriptToOpener(guild, OPEN, 'text')).toBe(false);
+    });
+
+    test('no transcript is sent when the close failed', async () => {
+        Ticket.findOne.mockReturnValue(lean(OPEN));
+        Ticket.findOneAndUpdate.mockReturnValue(lean({ ...OPEN, status: 'closed' }));
+        getModLogChannel.mockResolvedValue(null);
+        const i = closeInteraction();
+        await tm.closeTicket(i);
+        expect(i.guild.client.users.fetch).not.toHaveBeenCalled();
+    });
+});
+
+describe('ticket add and remove', () => {
+    function guestInteraction({ staff = true } = {}) {
+        return {
+            channelId: 'c1',
+            channel: { permissionOverwrites: { edit: jest.fn(async () => {}), delete: jest.fn(async () => {}) } },
+            user: { id: 'staff', tag: 'staff' },
+            member: { permissions: { has: () => staff }, roles: { cache: new Map() } },
+            reply: jest.fn(async () => {}),
+        };
+    }
+
+    test('staff can add a member, who gets view and send', async () => {
+        Ticket.findOne.mockReturnValue(lean(OPEN));
+        const i = guestInteraction();
+        await tm.setTicketGuest(i, { id: 'dev', bot: false }, true);
+        expect(i.channel.permissionOverwrites.edit).toHaveBeenCalledWith('dev', expect.objectContaining({ ViewChannel: true, SendMessages: true }), expect.any(Object));
+        expect(i.reply.mock.calls[0][0].content).toMatch(/added/);
+    });
+
+    test('non-staff cannot change who is in a ticket', async () => {
+        const i = guestInteraction({ staff: false });
+        await tm.setTicketGuest(i, { id: 'dev', bot: false }, true);
+        expect(i.channel.permissionOverwrites.edit).not.toHaveBeenCalled();
+        expect(i.reply.mock.calls[0][0].content).toMatch(/Only support staff/);
+    });
+
+    test('the opener cannot be removed from their own ticket', async () => {
+        Ticket.findOne.mockReturnValue(lean(OPEN));
+        const i = guestInteraction();
+        await tm.setTicketGuest(i, { id: 'u1', bot: false }, false);
+        expect(i.channel.permissionOverwrites.delete).not.toHaveBeenCalled();
+    });
+
+    test('removing someone deletes their overwrite', async () => {
+        Ticket.findOne.mockReturnValue(lean(OPEN));
+        const i = guestInteraction();
+        await tm.setTicketGuest(i, { id: 'dev', bot: false }, false);
+        expect(i.channel.permissionOverwrites.delete).toHaveBeenCalledWith('dev', expect.any(String));
+    });
+});
+
+
+describe('closing when the opener leaves', () => {
+    function leaver({ channel = { id: 'c1', messages: { fetch: jest.fn(async () => Object.assign(new Map(), { last: () => null })) }, delete: jest.fn(async () => {}), send: jest.fn(async () => {}) } } = {}) {
+        return {
+            id: 'u1',
+            guild: {
+                id: 'g', name: 'KkthnxUI',
+                channels: { cache: new Map(channel ? [['c1', channel]] : []) },
+                client: { user: { id: 'bot', tag: 'bot' }, users: { fetch: jest.fn(async () => null) } },
+            },
+            channel,
+        };
+    }
+
+    test('the ticket closes with a transcript', async () => {
+        jest.useFakeTimers();
+        const send = jest.fn(async () => {});
+        Ticket.findOne.mockReturnValue(lean(OPEN));
+        Ticket.findOneAndUpdate.mockReturnValue(lean({ ...OPEN, status: 'closed' }));
+        getModLogChannel.mockResolvedValue({ send });
+        const m = leaver();
+        expect(await tm.closeTicketForLeaver(m)).toBe(true);
+        expect(Ticket.findOneAndUpdate.mock.calls[0][1]).toMatchObject({ closedById: 'bot', closeReason: 'The member left the server' });
+        expect(send).toHaveBeenCalledTimes(1);
+        jest.runAllTimers();
+        expect(m.channel.delete).toHaveBeenCalled();
+        jest.useRealTimers();
+    });
+
+    test('members without an open ticket are a no-op', async () => {
+        Ticket.findOne.mockReturnValue(lean(null));
+        expect(await tm.closeTicketForLeaver(leaver())).toBe(false);
+        expect(Ticket.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    test('a failed transcript keeps the ticket open and says why', async () => {
+        Ticket.findOne.mockReturnValue(lean(OPEN));
+        Ticket.findOneAndUpdate.mockReturnValue(lean({ ...OPEN, status: 'closed' }));
+        getModLogChannel.mockResolvedValue(null);
+        const m = leaver();
+        expect(await tm.closeTicketForLeaver(m)).toBe(false);
+        expect(m.channel.send).toHaveBeenCalledWith(expect.stringMatching(/stays open/));
     });
 });

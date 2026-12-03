@@ -25,6 +25,56 @@ function pickWinners(entries, count, rng = Math.random) {
     return pool.slice(0, Math.max(0, count));
 }
 
+// Discord answers these when the person has left the server or the account
+// is gone. Any other fetch error says nothing about the entrant.
+const GONE_CODES = new Set([10007, 10013]);
+
+/**
+ * Whether the entrant is still in the server. Only a definite "not a member"
+ * rules someone out. A network blip or rate limit keeps them in the draw,
+ * since dropping a real entrant is worse than a rare stale win.
+ */
+async function isStillMember(guild, userId) {
+    if (guild.members.cache.has(userId)) return true;
+    try {
+        await guild.members.fetch(userId);
+        return true;
+    } catch (err) {
+        if (GONE_CODES.has(err.code)) return false;
+        logger.warn(`[GIVEAWAY] Could not check ${userId} in ${guild.id}, keeping them in the draw: ${err.message}`);
+        return true;
+    }
+}
+
+/**
+ * Draws up to `count` winners who are still in the server. Walks a shuffled
+ * pool and checks one entrant at a time, so a big giveaway costs a lookup per
+ * candidate rather than one per entry. Without a guild it draws as before.
+ */
+async function drawPresentWinners(guild, entries, count, rng = Math.random) {
+    if (!guild) return pickWinners(entries, count, rng);
+    const pool = shuffle([...new Set(entries)], rng);
+
+    const winners = [];
+    for (const id of pool) {
+        if (winners.length >= count) break;
+        if (await isStillMember(guild, id)) winners.push(id);
+    }
+    return winners;
+}
+
+/**
+ * Winners for a reroll. A reroll usually means a winner did not claim, so the
+ * previous winners are left out while anyone else who is still here entered.
+ * Only when nobody else is left does it draw from everyone again.
+ */
+async function drawRerollWinners(guild, entries, previousWinners, count, rng = Math.random) {
+    const previous = new Set(previousWinners || []);
+    const others = [...new Set(entries)].filter(id => !previous.has(id));
+    const fresh = await drawPresentWinners(guild, others, count, rng);
+    return fresh.length ? fresh : drawPresentWinners(guild, entries, count, rng);
+}
+
 function buildGiveawayEmbed(g) {
     const unix = Math.floor(new Date(g.endsAt).getTime() / 1000);
     if (g.ended) {
@@ -89,7 +139,8 @@ async function handleGiveawayEntry(interaction) {
 // ── Ending + rerolling ────────────────────────────────────────────────────────
 async function endGiveaway(client, g) {
     g.ended = true;
-    g.winners = pickWinners(g.entries, g.winnerCount);
+    // People who left the server since entering can't be drawn.
+    g.winners = await drawPresentWinners(client.guilds.cache.get(g.guildId), g.entries, g.winnerCount);
     await g.save();
 
     const channel = client.channels.cache.get(g.channelId);
@@ -136,6 +187,9 @@ function startGiveawayScheduler(client) {
 module.exports = {
     ENTER_ID,
     pickWinners,
+    isStillMember,
+    drawPresentWinners,
+    drawRerollWinners,
     buildGiveawayEmbed,
     buildGiveawayButton,
     handleGiveawayEntry,

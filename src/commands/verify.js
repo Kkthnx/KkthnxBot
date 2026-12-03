@@ -13,7 +13,7 @@ const { LIMITS, clamp } = require('../utils/embedText');
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('verify')
-        .setDescription('Set up the 18+ verification gate')
+        .setDescription('Set up the rules gate')
         .setContexts(InteractionContextType.Guild)
         .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
         .addSubcommand(s => s
@@ -60,8 +60,11 @@ module.exports = {
             const channel = interaction.options.getChannel('channel');
             const rules = interaction.options.getString('rules');
             const panel = buildGatePanel(rules ? clamp(rules, LIMITS.description - 200) : null);
+            // Acknowledge first. Posting can take longer than the 3 seconds Discord
+            // allows before the first reply, which used to drop the confirmation.
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
             await channel.send(panel);
-            return interaction.reply({ content: `Panel posted in ${channel}.`, flags: MessageFlags.Ephemeral });
+            return interaction.editReply(`Panel posted in ${channel}.`);
         }
 
         cfg.verifyRoleId = null;

@@ -9,6 +9,7 @@ const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags, InteractionConte
 const Tag = require('../database/TagSchema');
 const { brandedEmbed, COLORS, footerFor } = require('../utils/brand');
 const { fitLines, LIMITS } = require('../utils/embedText');
+const { loadInsights, buildInsightsEmbed } = require('../utils/faqInsights');
 
 const NAME_MAX = 32;
 const CONTENT_MAX = 1800;
@@ -35,6 +36,7 @@ module.exports = {
         .addSubcommand(s => s.setName('show').setDescription('Post a saved tag')
             .addStringOption(o => o.setName('name').setDescription('Tag name').setRequired(true).setAutocomplete(true)))
         .addSubcommand(s => s.setName('list').setDescription('List all tags'))
+        .addSubcommand(s => s.setName('unanswered').setDescription('Recent questions the FAQ did not answer (Manage Messages)'))
         .addSubcommand(s => s.setName('create').setDescription('Create a tag (Manage Messages)')
             .addStringOption(o => o.setName('name').setDescription('Tag name').setRequired(true))
             .addStringOption(o => o.setName('content').setDescription('What the tag says').setRequired(true)))
@@ -94,6 +96,12 @@ module.exports = {
         // create / edit / delete need Manage Messages.
         if (!canManage(interaction)) {
             return interaction.reply({ content: 'You need the Manage Messages permission to do that.', flags: MessageFlags.Ephemeral });
+        }
+
+        if (sub === 'unanswered') {
+            const insights = await loadInsights(guildId);
+            const embed = buildInsightsEmbed({ ...insights, sinceLabel: 'in the last 30 days' });
+            return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
         }
 
         const name = normalize(interaction.options.getString('name'));

@@ -24,7 +24,15 @@ const NUMERIC_BOUNDS = {
 // strikeAction isn't numeric, so it's validated separately in the set handler.
 const STRIKE_ACTIONS = ['timeout', 'kick', 'ban'];
 
-const BOOLEAN_KEYS = ['antiSpamEnabled', 'contentFilterEnabled', 'auditLogEnabled', 'autoModStrikes'];
+const CHANNEL_KEYS = ['announcementsChannelId', 'modLogChannelId', 'starboardChannelId', 'suggestionChannelId'];
+
+// Accepts "<#123...>" or a bare ID and returns the ID, or null.
+function parseChannelId(value) {
+    const id = String(value ?? '').trim().replace(/^<#(\d+)>$/, '$1');
+    return isSnowflake(id) ? id : null;
+}
+
+const BOOLEAN_KEYS =['antiSpamEnabled', 'contentFilterEnabled', 'auditLogEnabled', 'autoModStrikes'];
 
 // Every key the set subcommand accepts. The option uses autocomplete against
 // this list, since Discord caps a fixed choice list at 25.
@@ -38,6 +46,7 @@ const SETTABLE_KEYS = [
 ];
 
 module.exports = {
+    parseChannelId,
     data: new SlashCommandBuilder()
         .setName('settings')
         .setDescription(`View or update ${BRAND.bot} settings for this server`)
@@ -122,6 +131,17 @@ module.exports = {
                     return interaction.reply({ content: 'Give comma-separated channel IDs, e.g. `123456789012345678, 987654321098765432`.', flags: MessageFlags.Ephemeral });
                 }
                 config[key] = ids;
+            } else if (CHANNEL_KEYS.includes(key)) {
+                // Picking a channel in the Discord box sends "<#id>", which used to
+                // be stored as is and matched no channel, so logs silently stopped.
+                const id = parseChannelId(value);
+                if (!id) {
+                    return interaction.reply({ content: `\`${key}\` takes a channel mention or ID, e.g. \`#mod-log\`.`, flags: MessageFlags.Ephemeral });
+                }
+                if (!interaction.guild.channels.cache.has(id)) {
+                    return interaction.reply({ content: `No channel with ID \`${id}\` in this server.`, flags: MessageFlags.Ephemeral });
+                }
+                config[key] = id;
             } else if (key === 'strikeAction') {
                 if (!STRIKE_ACTIONS.includes(value.toLowerCase())) {
                     return interaction.reply({ content: `That value must be one of: ${STRIKE_ACTIONS.join(', ')}.`, flags: MessageFlags.Ephemeral });

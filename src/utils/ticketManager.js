@@ -20,6 +20,7 @@ const { brandedEmbed, COLORS, footerFor } = require('./brand');
 const { getModLogChannel } = require('./auditLog');
 const { logModAction } = require('./moderationManager');
 const { isSnowflake } = require('./snowflake');
+const { startPolling } = require('./scheduler');
 const logger = require('./logger');
 
 const TYPES = {
@@ -35,6 +36,7 @@ const ID = {
     modal: 'ticket:modal:',    // + type
     close: 'ticket:close',
     confirm: 'ticket:closeconfirm',
+    claim: 'ticket:claim',
 };
 const INPUT = { summary: 'ticket_summary', version: 'ticket_version' };
 
@@ -44,6 +46,10 @@ const TRANSCRIPT_MAX_MESSAGES = 2000;
 const DELETE_DELAY_MS = 5000;
 const DISCORD_MISSING_PERMISSIONS = 50013;
 const MONGO_DUPLICATE_KEY = 11000;
+const DEFAULT_IDLE_HOURS = 72;
+const IDLE_GRACE_MS = 24 * 60 * 60 * 1000;
+const IDLE_CHECK_MS = 30 * 60 * 1000;
+const ACTIVITY_WRITE_MS = 60 * 1000;
 
 // ---------------------------------------------------------------------------
 // Settings and pure helpers
@@ -51,15 +57,32 @@ const MONGO_DUPLICATE_KEY = 11000;
 
 function ticketSettings(env = process.env) {
     const ids = s => String(s || '').split(',').map(x => x.trim()).filter(isSnowflake);
+    const idle = Number.parseInt(env.TICKET_IDLE_HOURS, 10);
     return {
         categoryId: (env.TICKET_CATEGORY_ID || '').trim(),
         transcriptChannelId: (env.TICKET_TRANSCRIPT_CHANNEL_ID || '').trim(),
         staffRoleIds: ids(env.TICKET_STAFF_ROLE_IDS),
+        // 0 turns the idle close off. Bounded so a typo cannot close tickets hourly.
+        idleHours: Number.isFinite(idle) ? (idle <= 0 ? 0 : Math.min(Math.max(idle, 24), 24 * 30)) : DEFAULT_IDLE_HOURS,
     };
 }
 
 function channelNameFor(type, number) {
     return `${type}-${String(number).padStart(4, '0')}`;
+}
+
+// The names channelNameFor gives out, like bug-0042.
+const TICKET_NAME_RE = new RegExp(`^(${Object.keys(TYPES).join('|')})-\\d{4,}$`);
+
+/**
+ * Whether a channel looks like a ticket. The category is the main signal, but
+ * a ticket opens without one when TICKET_CATEGORY_ID is unset or wrong, and
+ * activity there used to go unrecorded, so busy tickets got idle-closed.
+ */
+function looksLikeTicket(channel, categoryId) {
+    if (!channel) return false;
+    if (categoryId && channel.parentId === categoryId) return true;
+    return TICKET_NAME_RE.test(String(channel.name || ''));
 }
 
 /** Staff can see and close any ticket. Manage Messages counts as staff too. */
@@ -168,7 +191,10 @@ function buildOpening(ticket) {
             { name: 'Opened by', value: `<@${ticket.openerId}>`, inline: true },
             { name: 'Version', value: ticket.version || 'Not given', inline: true },
         );
+    if (ticket.claimedById) embed.addFields({ name: 'Handled by', value: `<@${ticket.claimedById}>`, inline: true });
     const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(ID.claim).setLabel(ticket.claimedById ? 'Claimed' : 'Claim')
+            .setStyle(ButtonStyle.Primary).setDisabled(Boolean(ticket.claimedById)),
         new ButtonBuilder().setCustomId(ID.close).setLabel('Close ticket').setStyle(ButtonStyle.Secondary),
     );
     return {
@@ -324,14 +350,29 @@ async function closeTicket(interaction, reason = null) {
     if (error) return interaction.reply(ephemeral(error));
     const { guild, channel, user } = interaction;
 
-    const claimed = await Ticket.findOneAndUpdate(
-        { _id: ticket._id, status: 'open' },
-        { status: 'closed', closedById: user.id, closeReason: reason, closedAt: new Date() },
-        { returnDocument: 'after' },
-    ).lean();
+    const claimed = await claimForClose(ticket._id, user.id, reason);
     if (!claimed) return interaction.reply(ephemeral('This ticket is already closing.'));
     await interaction.reply({ content: 'Saving the transcript and closing this ticket.' });
 
+    const problem = await finishClose({ guild, channel, ticket: claimed, closer: user, reason });
+    if (problem) return interaction.followUp(problem);
+}
+
+/** Flips the record to closed, so two closers cannot both run. */
+function claimForClose(ticketId, closerId, reason) {
+    return Ticket.findOneAndUpdate(
+        { _id: ticketId, status: 'open' },
+        { status: 'closed', closedById: closerId, closeReason: reason, closedAt: new Date() },
+        { returnDocument: 'after' },
+    ).lean();
+}
+
+/**
+ * Saves the transcript, logs the close and deletes the channel. Shared by the
+ * close button and the idle sweep. Returns a message for the channel when the
+ * ticket had to stay open, or null when it closed.
+ */
+async function finishClose({ guild, channel, ticket, closer, reason }) {
     const reopen = () => Ticket.updateOne(
         { _id: ticket._id },
         { status: 'open', closedById: null, closeReason: null, closedAt: null },
@@ -340,18 +381,18 @@ async function closeTicket(interaction, reason = null) {
     const destination = await transcriptDestination(guild);
     if (!destination) {
         await reopen();
-        return interaction.followUp('No transcript channel is set (TICKET_TRANSCRIPT_CHANNEL_ID or the mod-log), so the ticket stays open.');
+        return 'No transcript channel is set (TICKET_TRANSCRIPT_CHANNEL_ID or the mod-log), so the ticket stays open.';
     }
-
+    let text;
     try {
         const messages = await fetchAllMessages(channel);
-        const text = formatTranscript(claimed, messages, guild.name);
+        text = formatTranscript(ticket, messages, guild.name);
         const file = new AttachmentBuilder(Buffer.from(text, 'utf8'), { name: `ticket-${String(ticket.number).padStart(4, '0')}.txt` });
         const embed = brandedEmbed({ color: COLORS.neutral, footer: footerFor('Support') })
             .setTitle(`Ticket #${ticket.number}, ${TYPES[ticket.type].label}`)
             .addFields(
                 { name: 'Opened by', value: `<@${ticket.openerId}>`, inline: true },
-                { name: 'Closed by', value: `<@${user.id}>`, inline: true },
+                { name: 'Closed by', value: `<@${closer.id}>`, inline: true },
                 { name: 'Messages', value: String(messages.length), inline: true },
                 { name: 'Summary', value: (ticket.summary || 'None').slice(0, 1024) },
             );
@@ -360,22 +401,184 @@ async function closeTicket(interaction, reason = null) {
     } catch (err) {
         logger.error(`[TICKET] Transcript for #${ticket.number} failed:`, err);
         await reopen();
-        return interaction.followUp('The transcript could not be saved, so the ticket stays open. Check the bot can post files in the transcript channel.');
+        return 'The transcript could not be saved, so the ticket stays open. Check the bot can post files in the transcript channel.';
     }
 
     await logModAction({
-        guild, moderator: user, title: `Ticket #${ticket.number} closed`,
+        guild, moderator: closer, title: `Ticket #${ticket.number} closed`,
         fields: [
             { name: 'Opened by', value: `<@${ticket.openerId}>`, inline: true },
             { name: 'Reason', value: (reason || 'None').slice(0, 1024), inline: true },
         ],
     });
-    logger.info(`[TICKET] #${ticket.number} closed by ${user.id}.`);
+    logger.info(`[TICKET] #${ticket.number} closed by ${closer.id}.`);
+    await sendTranscriptToOpener(guild, ticket, text);
 
     setTimeout(() => {
-        channel.delete(`Ticket #${ticket.number} closed by ${user.tag}`)
+        channel.delete(`Ticket #${ticket.number} closed by ${closer.tag}`)
             .catch(err => logger.warn(`[TICKET] Could not delete channel for #${ticket.number}: ${err.message}`));
     }, DELETE_DELAY_MS);
+    return null;
+}
+
+/**
+ * DMs the member a copy of their ticket, since the channel is about to go and
+ * staff keep the only other copy. Closed DMs are normal and stay quiet.
+ */
+async function sendTranscriptToOpener(guild, ticket, text) {
+    const user = await guild.client?.users?.fetch(ticket.openerId).catch(() => null);
+    if (!user) return false;
+    const file = new AttachmentBuilder(Buffer.from(text, 'utf8'), { name: `ticket-${String(ticket.number).padStart(4, '0')}.txt` });
+    try {
+        await user.send({ content: `Your ticket #${ticket.number} in ${guild.name} was closed. Here is a copy of the conversation.`, files: [file] });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Adding and removing members
+// ---------------------------------------------------------------------------
+
+const GUEST_ALLOW = {
+    ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true, EmbedLinks: true,
+};
+
+/**
+ * Staff bring someone else into a ticket, for example a developer for a bug,
+ * or take them out again. The opener cannot be removed from their own ticket.
+ */
+async function setTicketGuest(interaction, user, add) {
+    const { staffRoleIds } = ticketSettings();
+    if (!isStaff(interaction.member, staffRoleIds)) {
+        return interaction.reply(ephemeral('Only support staff can change who is in a ticket.'));
+    }
+    const ticket = await Ticket.findOne({ channelId: interaction.channelId, status: 'open' }).lean();
+    if (!ticket) return interaction.reply(ephemeral('This is not an open ticket channel.'));
+    if (user.bot) return interaction.reply(ephemeral('Bots cannot be added to tickets.'));
+    if (!add && user.id === ticket.openerId) {
+        return interaction.reply(ephemeral('The member who opened the ticket cannot be removed. Close the ticket instead.'));
+    }
+
+    try {
+        if (add) await interaction.channel.permissionOverwrites.edit(user.id, GUEST_ALLOW, { reason: `Added to ticket #${ticket.number} by ${interaction.user.tag}` });
+        else await interaction.channel.permissionOverwrites.delete(user.id, `Removed from ticket #${ticket.number} by ${interaction.user.tag}`);
+    } catch (err) {
+        logger.warn(`[TICKET] Could not ${add ? 'add' : 'remove'} ${user.id} on #${ticket.number}: ${err.message}`);
+        return interaction.reply(ephemeral('I could not change the channel permissions. I need Manage Channels on this channel.'));
+    }
+    return interaction.reply({
+        content: add ? `<@${user.id}> was added to this ticket by <@${interaction.user.id}>.` : `<@${user.id}> was removed from this ticket.`,
+        allowedMentions: { users: add ? [user.id] : [] },
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Claim
+// ---------------------------------------------------------------------------
+
+/** Staff take a ticket so others can see it is handled. First click wins. */
+async function handleClaimButton(interaction) {
+    const { staffRoleIds } = ticketSettings();
+    if (!isStaff(interaction.member, staffRoleIds)) {
+        return interaction.reply(ephemeral('Only support staff can claim a ticket.'));
+    }
+    const ticket = await Ticket.findOneAndUpdate(
+        { channelId: interaction.channelId, status: 'open', claimedById: null },
+        { claimedById: interaction.user.id },
+        { returnDocument: 'after' },
+    ).lean();
+    if (!ticket) {
+        const current = await Ticket.findOne({ channelId: interaction.channelId, status: 'open' }, { claimedById: 1 }).lean();
+        return interaction.reply(ephemeral(current?.claimedById
+            ? `<@${current.claimedById}> is already handling this ticket.`
+            : 'This is not an open ticket channel.'));
+    }
+    // Rebuild the opening post so the button and the "Handled by" line agree.
+    const { embeds, components } = buildOpening(ticket);
+    await interaction.update({ embeds, components });
+    await interaction.followUp({
+        content: `<@${interaction.user.id}> is handling this ticket.`,
+        allowedMentions: { parse: [] },
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Activity and the idle close
+// ---------------------------------------------------------------------------
+
+const lastActivityWrite = new Map(); // channelId -> timestamp
+
+/**
+ * Records that a person spoke in a ticket channel. Called for every message,
+ * so it only touches channels in the ticket category and writes at most once a
+ * minute per channel. Any reply also cancels a pending idle warning.
+ */
+async function noteTicketActivity(message, now = Date.now(), env = process.env) {
+    const { categoryId } = ticketSettings(env);
+    if (!looksLikeTicket(message.channel, categoryId)) return false;
+    const last = lastActivityWrite.get(message.channelId);
+    if (last !== undefined && now - last < ACTIVITY_WRITE_MS) return false;
+    lastActivityWrite.set(message.channelId, now);
+    if (lastActivityWrite.size > 500) lastActivityWrite.delete(lastActivityWrite.keys().next().value);
+    await Ticket.updateOne(
+        { channelId: message.channelId, status: 'open' },
+        { lastActivityAt: new Date(now), idleWarnedAt: null },
+    );
+    return true;
+}
+
+/** Quiet open tickets: due a warning, or warned long enough ago to close. */
+function idleQueries(guildIds, idleHours, now = Date.now()) {
+    const quietSince = new Date(now - idleHours * 60 * 60 * 1000);
+    const warnedBefore = new Date(now - IDLE_GRACE_MS);
+    const base = { guildId: { $in: guildIds }, status: 'open', channelId: { $ne: null } };
+    return {
+        warn: { ...base, idleWarnedAt: null, lastActivityAt: { $lt: quietSince } },
+        close: { ...base, idleWarnedAt: { $ne: null, $lt: warnedBefore } },
+    };
+}
+
+async function sweepIdleTickets(client, env = process.env, now = Date.now()) {
+    const { idleHours } = ticketSettings(env);
+    if (!idleHours) return;
+    const guildIds = [...client.guilds.cache.keys()];
+    if (!guildIds.length) return;
+    const q = idleQueries(guildIds, idleHours, now);
+
+    for (const t of await Ticket.find(q.warn).limit(25).lean()) {
+        const channel = client.channels.cache.get(t.channelId);
+        if (!channel) continue;
+        try {
+            await channel.send({
+                content: `<@${t.openerId}> no one has written here for ${Math.round(idleHours / 24)} days. This ticket closes in 24 hours unless someone replies.`,
+                allowedMentions: { users: [t.openerId] },
+            });
+            await Ticket.updateOne({ _id: t._id, idleWarnedAt: null }, { idleWarnedAt: new Date(now) });
+        } catch (err) {
+            logger.warn(`[TICKET] Idle warning for #${t.number} failed: ${err.message}`);
+        }
+    }
+
+    for (const t of await Ticket.find(q.close).limit(10).lean()) {
+        const channel = client.channels.cache.get(t.channelId);
+        const guild = client.guilds.cache.get(t.guildId);
+        if (!channel || !guild) continue;
+        const reason = `No reply for ${Math.round(idleHours / 24)} days after the idle warning period`;
+        const claimed = await claimForClose(t._id, client.user.id, reason);
+        if (!claimed) continue;
+        const problem = await finishClose({ guild, channel, ticket: claimed, closer: client.user, reason });
+        if (problem) await channel.send(problem).catch(() => {});
+    }
+}
+
+function startIdleTicketSweep(client, env = process.env) {
+    if (!ticketSettings(env).idleHours) {
+        logger.info('[TICKET] TICKET_IDLE_HOURS is 0, idle tickets stay open.');
+        return null;
+    }
+    return startPolling({ name: 'TICKET_IDLE', task: () => sweepIdleTickets(client, env), intervalMs: IDLE_CHECK_MS, immediate: true, delayMs: 5 * 60 * 1000 });
 }
 
 async function handleTicketButton(interaction) {
@@ -383,6 +586,32 @@ async function handleTicketButton(interaction) {
     if (id.startsWith(ID.open)) return handleOpenButton(interaction);
     if (id === ID.close) return handleCloseButton(interaction);
     if (id === ID.confirm) return closeTicket(interaction);
+    if (id === ID.claim) return handleClaimButton(interaction);
+}
+
+/**
+ * Closes a member's open ticket when they leave the server. Nobody can answer
+ * them there any more, and the channel used to sit open for days until the idle
+ * sweep found it. The transcript is saved the same way as any other close.
+ * @returns {Promise<boolean>} whether a ticket was closed
+ */
+async function closeTicketForLeaver(member) {
+    const guild = member.guild;
+    const open = await Ticket.findOne({ guildId: guild.id, openerId: member.id, status: 'open' }).lean();
+    if (!open || !open.channelId) return false;
+    const channel = guild.channels.cache.get(open.channelId);
+    if (!channel) return false;
+
+    const closer = guild.client.user;
+    const reason = 'The member left the server';
+    const claimed = await claimForClose(open._id, closer.id, reason);
+    if (!claimed) return false;
+    const problem = await finishClose({ guild, channel, ticket: claimed, closer, reason });
+    if (problem) {
+        await channel.send(problem).catch(() => {});
+        return false;
+    }
+    return true;
 }
 
 /** A ticket channel deleted by hand closes its record. */
@@ -395,7 +624,8 @@ async function handleChannelDelete(channel) {
 
 module.exports = {
     TYPES, ID,
-    ticketSettings, channelNameFor, isStaff, buildOverwrites, formatTranscript,
+    ticketSettings, channelNameFor, looksLikeTicket, isStaff, buildOverwrites, formatTranscript, sendTranscriptToOpener, setTicketGuest,
     buildPanel, buildModal, buildOpening,
-    handleTicketButton, handleModalSubmit, closeTicket, handleChannelDelete,
+    handleTicketButton, handleModalSubmit, closeTicket, handleChannelDelete, closeTicketForLeaver,
+    noteTicketActivity, idleQueries, sweepIdleTickets, startIdleTicketSweep,
 };

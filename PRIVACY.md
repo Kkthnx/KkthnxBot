@@ -18,16 +18,17 @@ Everything below is stored per server. The bot keeps no data that spans servers,
 | Suggestions you post (**the text you wrote**, vote tallies) | Published to the suggestion channel like a message. | **No**, see below |
 | Moderation records (type, reason, moderator, duration) | The server's record of moderation actions. | **No**, see below |
 | Tags you author (**the text you wrote**) | Saved answers for the whole server, used by `/faq` and `/install`. | No, managed by the server |
+| Support questions the bot could not answer (**the question text**, the channel, and which FAQ answer you marked "Not it") | Shows staff what the FAQ is missing so they can add answers. Only questions asked in the bot's support channels. | Yes, and they expire on their own after 30 days |
 | Starboard entries (message IDs only, no content) | Keeps a highlighted message's star count in sync. | No, keyed to a message not a person |
 | Server settings and bot state (channel and role IDs, counters) | Configuration. Contains no personal data. | Not applicable |
 
 ### About message content
 
-The bot does **not** store the content of ordinary chat messages. Message text is processed in memory for the auto-moderation filter and is never written to the database.
+The bot does **not** store the content of ordinary chat messages. Message text is processed in memory for the auto-moderation filter and is never written to the database. The one exception is a question asked in a support channel that the bot could not answer, which is kept for 30 days as described above.
 
 It does store text you deliberately submit to a bot feature, as listed above.
 
-Some features copy messages into Discord itself rather than into bot storage. The auto-moderation filter and the audit log post deleted or edited messages to the mod-log channel, a closed ticket's conversation is posted as a transcript file in a staff channel, and the starboard reposts highlighted messages. Those copies are Discord messages in the server and follow the server's own retention.
+Some features copy messages into Discord itself rather than into bot storage. The auto-moderation filter and the audit log post deleted or edited messages to the mod-log channel, a closed ticket's conversation is posted as a transcript file in a staff channel and sent to the member who opened it by DM, and the starboard reposts highlighted messages from channels everyone can read. Those copies are Discord messages in the server and follow the server's own retention.
 
 ### GitHub
 
@@ -48,6 +49,7 @@ When staff approve a bug report, the bot creates a public issue on the KkthnxUI 
 
 - When the bot is removed from a server, all data for that server is permanently deleted, including moderation records, tickets and bug reports.
 - Reminders are deleted as soon as they are delivered.
+- Unanswered support questions expire after 30 days.
 - Starboard entries are removed when the original message is deleted.
 - Everything else is kept until it is erased or the bot leaves the server.
 

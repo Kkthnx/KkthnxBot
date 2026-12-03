@@ -15,6 +15,9 @@ const botStateSchema = new mongoose.Schema({
     // respawning shard 0 doesn't burn the command-registration rate limit by
     // re-registering on every boot.
     lastCommandRegisterAt: { type: Date, default: null },
+    // Hash of the command definitions registered then. A boot with different
+    // commands registers right away instead of waiting out the interval.
+    lastCommandHash: { type: String, default: null },
 
     // Tag of the last KkthnxUI release posted to the changelog channel, so a
     // restart never posts it again.
@@ -29,6 +32,9 @@ const botStateSchema = new mongoose.Schema({
     showcaseChannelId: { type: String, default: null },
     showcaseMessageId: { type: String, default: null },
     showcaseOriginId: { type: String, default: null },
+
+    // When the weekly unanswered-questions digest last went to the mod-log.
+    lastFaqDigestAt: { type: Date, default: null },
 }, { timestamps: true });
 
 module.exports = mongoose.model('BotState', botStateSchema);

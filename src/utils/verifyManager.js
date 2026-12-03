@@ -63,7 +63,7 @@ async function handleVerifyButton(interaction) {
     }
 
     try {
-        await member.roles.add(role, 'Passed the 18+ verification gate');
+        await member.roles.add(role, 'Agreed to the server rules');
     } catch (err) {
         logger.warn(`[VERIFY] Could not give ${role.id} to ${member.id}: ${err.message}`);
         return interaction.reply({ content: 'Something went wrong giving you the role. Ping a mod.', flags: MessageFlags.Ephemeral });

@@ -5,6 +5,7 @@
  * prohibited. See the LICENSE file for full terms.
  */
 
+const { selfAssignBlock } = require('../../utils/roleSafety');
 const { SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags } = require('discord.js');
 const GuildConfig = require('../../database/GuildConfigSchema');
 const { getOrCreateGuildConfig, invalidateGuildConfig } = require('../../utils/guildConfigCache');
@@ -247,12 +248,8 @@ module.exports = {
 
         if (sub === 'add') {
             const role = interaction.options.getRole('role');
-            if (role.managed || role.id === guildId) {
-                return interaction.reply({ content: 'That role is managed by an integration and cannot be self-assigned.', flags: MessageFlags.Ephemeral });
-            }
-            if (interaction.guild.members.me.roles.highest.comparePositionTo(role) <= 0) {
-                return interaction.reply({ content: `My highest role must be **above** ${role} for me to assign it. Move my role up.`, flags: MessageFlags.Ephemeral });
-            }
+            const blocked = selfAssignBlock(role, interaction.guild, interaction.member);
+            if (blocked) return interaction.reply({ content: blocked, flags: MessageFlags.Ephemeral });
 
             const emoji = interaction.options.getString('emoji')?.trim() || null;
             if (emoji && !isValidEmoji(emoji)) {
@@ -330,12 +327,15 @@ module.exports = {
         }
 
         if (sub === 'post') {
+            // Acknowledge first. Posting can take longer than the 3 seconds Discord
+            // allows before the first reply, which used to drop the confirmation.
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
             const cfg = await GuildConfig.findOne({ guildId });
             if (cfg) await pruneStale(interaction.guild, cfg);
             // Validate there's at least one live role to offer.
             const hasRoles = buildSelfRolesRow(cfg?.selfRoles || [], null, interaction.guild);
             if (!hasRoles) {
-                return interaction.reply({ content: 'Add roles with `/roles add` before posting a panel.', flags: MessageFlags.Ephemeral });
+                return interaction.editReply('Add roles with `/roles add` before posting a panel.');
             }
             const channel = interaction.options.getChannel('channel') || interaction.channel;
             const embed = brandedEmbed({ color: COLORS.primary, footer: footerFor('Roles') })
@@ -346,7 +346,7 @@ module.exports = {
             // Post a button (not a static select) so the picker is rebuilt live
             // on every click, deleted roles never linger on the panel.
             await channel.send({ embeds: [embed], components: [buildPanelButton()] });
-            return interaction.reply({ content: `Posted the role panel in ${channel}.`, flags: MessageFlags.Ephemeral });
+            return interaction.editReply(`Posted the role panel in ${channel}.`);
         }
     },
 };

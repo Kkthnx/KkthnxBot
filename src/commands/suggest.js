@@ -30,7 +30,7 @@ module.exports = {
             ? interaction.guild.channels.cache.get(cfg.suggestionChannelId)
             : interaction.channel;
         if (!channel) {
-            return interaction.reply({ content: 'The configured suggestion channel no longer exists, ask an admin to set `suggestion_channel_id`.', flags: MessageFlags.Ephemeral });
+            return interaction.reply({ content: 'The configured suggestion channel no longer exists, ask an admin to run `/settings set key:suggestionChannelId`.', flags: MessageFlags.Ephemeral });
         }
 
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });

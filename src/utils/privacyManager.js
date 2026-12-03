@@ -12,6 +12,7 @@ const Suggestion = require('../database/SuggestionSchema');
 const Tag = require('../database/TagSchema');
 const Ticket = require('../database/TicketSchema');
 const BugReport = require('../database/BugReportSchema');
+const Unanswered = require('../database/UnansweredSchema');
 const { brandedEmbed, COLORS, footerFor } = require('./brand');
 const logger = require('./logger');
 
@@ -24,7 +25,7 @@ const logger = require('./logger');
  * PRIVACY.md and, unless there's a reason to keep it, in deleteUserData below.
  */
 async function exportUserData(guildId, userId) {
-    const [infractions, reminders, giveaways, suggestions, tags, tickets, bugs] = await Promise.all([
+    const [infractions, reminders, giveaways, suggestions, tags, tickets, bugs, questions] = await Promise.all([
         Infraction.find({ guildId, userId }).lean(),
         Reminder.find({ guildId, userId }, { message: 1, remindAt: 1 }).lean(),
         Giveaway.find({ guildId, entries: userId }, { prize: 1, endsAt: 1, winners: 1 }).lean(),
@@ -32,6 +33,7 @@ async function exportUserData(guildId, userId) {
         Tag.find({ guildId, authorId: userId }, { name: 1, uses: 1, createdAt: 1 }).lean(),
         Ticket.find({ guildId, openerId: userId }, { number: 1, type: 1, status: 1, summary: 1, version: 1, createdAt: 1 }).lean(),
         BugReport.find({ guildId, reporterId: userId }).lean(),
+        Unanswered.find({ guildId, userId }, { text: 1, missedTag: 1, createdAt: 1 }).lean(),
     ]);
 
     return {
@@ -48,6 +50,7 @@ async function exportUserData(guildId, userId) {
             number: b.number, status: b.status, flavor: b.flavor, gameVersion: b.gameVersion, addonVersion: b.addonVersion,
             summary: b.summary, steps: b.steps, luaError: b.luaError, issueUrl: b.issueUrl, at: b.createdAt,
         })),
+        unansweredQuestions: questions.map(q => ({ text: q.text, missedTag: q.missedTag, at: q.createdAt })),
     };
 }
 
@@ -62,13 +65,14 @@ async function exportUserData(guildId, userId) {
  *   - Ticket records. The transcripts are support history the staff rely on.
  */
 async function deleteUserData(guildId, userId) {
-    const [reminderRes, giveawayRes, infractionCount, suggestionCount, ticketCount, bugCount] = await Promise.all([
+    const [reminderRes, giveawayRes, infractionCount, suggestionCount, ticketCount, bugCount, questionRes] = await Promise.all([
         Reminder.deleteMany({ guildId, userId }),
         Giveaway.updateMany({ guildId, entries: userId }, { $pull: { entries: userId } }),
         Infraction.countDocuments({ guildId, userId }),
         Suggestion.countDocuments({ guildId, authorId: userId }),
         Ticket.countDocuments({ guildId, openerId: userId }),
         BugReport.countDocuments({ guildId, reporterId: userId }),
+        Unanswered.deleteMany({ guildId, userId }),
     ]);
 
     logger.info(
@@ -78,6 +82,7 @@ async function deleteUserData(guildId, userId) {
 
     return {
         remindersDeleted: reminderRes.deletedCount,
+        questionsDeleted: questionRes.deletedCount,
         giveawaysUpdated: giveawayRes.modifiedCount,
         infractionsKept: infractionCount,
         suggestionsKept: suggestionCount,
@@ -89,22 +94,27 @@ async function deleteUserData(guildId, userId) {
 const CONFIRM_ID = 'forgetme:confirm';
 
 async function handleForgetConfirm(interaction) {
+    // Several deletes run before the answer, which can pass the 3 seconds
+    // Discord allows, so acknowledge the click first.
+    await interaction.deferUpdate();
     const result = await deleteUserData(interaction.guild.id, interaction.user.id);
 
     const lines = [`Reminders: **${result.remindersDeleted}** deleted`];
+    if (result.questionsDeleted) lines.push(`Logged questions: **${result.questionsDeleted}** deleted`);
     if (result.giveawaysUpdated) lines.push(`Withdrawn from **${result.giveawaysUpdated}** giveaway(s)`);
     if (result.infractionsKept) lines.push(`**${result.infractionsKept}** moderation record(s) were kept as server records`);
     if (result.suggestionsKept) lines.push(`**${result.suggestionsKept}** suggestion(s) you posted were left up, ask staff to remove one`);
     if (result.bugReportsKept) lines.push(`**${result.bugReportsKept}** bug report(s) you filed were left up, ask staff to remove one`);
     if (result.ticketsKept) lines.push(`**${result.ticketsKept}** support ticket record(s) were kept as support history`);
-    if (lines.length === 1) lines.push('Nothing was kept.');
+    const keptAnything = result.infractionsKept || result.suggestionsKept || result.bugReportsKept || result.ticketsKept;
+    if (!keptAnything) lines.push('Nothing was kept.');
 
     const embed = brandedEmbed({ color: COLORS.success, footer: footerFor('Privacy') })
         .setTitle('Your data was erased')
         .setDescription(lines.map(l => `• ${l}`).join('\n'));
 
     // Disable the button on the original ephemeral message.
-    await interaction.update({ embeds: [embed], components: [] });
+    await interaction.editReply({ embeds: [embed], components: [] });
 }
 
 module.exports = { exportUserData, deleteUserData, handleForgetConfirm, CONFIRM_ID };

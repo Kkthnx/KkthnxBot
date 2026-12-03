@@ -5,7 +5,7 @@
  * prohibited. See the LICENSE file for full terms.
  */
 
-const { EmbedBuilder } = require('discord.js');
+const { EmbedBuilder, ChannelType, PermissionFlagsBits } = require('discord.js');
 const Starboard = require('../database/StarboardSchema');
 const { getGuildConfig } = require('./guildConfigCache');
 const { COLORS, footerFor } = require('./brand');
@@ -31,6 +31,21 @@ function buildEmbed(message) {
     const image = message.attachments.find(a => a.contentType?.startsWith('image/'));
     if (image) embed.setImage(image.url);
     return embed;
+}
+
+/**
+ * Whether copying a message from `origin` into `starChannel` would show it to
+ * people who could not see it where it was posted. Staff channels, tickets and
+ * private threads used to land in the public highlights the moment a few staff
+ * starred something there. A channel whose permissions can't be read counts as
+ * private, since guessing wrong here leaks a conversation.
+ */
+function wouldExpose(origin, starChannel, everyone) {
+    if (!origin || !starChannel) return true;
+    if (origin.type === ChannelType.PrivateThread) return true;
+    if (origin.nsfw && !starChannel.nsfw) return true;
+    const canView = ch => Boolean(ch.permissionsFor?.(everyone)?.has(PermissionFlagsBits.ViewChannel));
+    return canView(starChannel) && !canView(origin);
 }
 
 // One sync per origin message at a time. Two stars landing together both saw no
@@ -88,9 +103,9 @@ async function runSyncStarboard(reaction) {
     const starChannel = message.guild.channels.cache.get(channelId);
     if (!starChannel) return;
 
-    // Age-restricted chat stays where it was posted. Copying it into an ordinary
-    // highlights channel would show it to people who never opted into that room.
-    if (message.channel.nsfw && !starChannel.nsfw) return;
+    // Age-restricted chat and private channels stay where they were posted. A
+    // post that already went up from one is taken down on the next reaction.
+    const exposed = wouldExpose(message.channel, starChannel, message.guild.roles?.everyone);
 
     const threshold = cfg.starboardThreshold || 3;
     const count = reaction.count || 0;
@@ -98,8 +113,9 @@ async function runSyncStarboard(reaction) {
     const existing = await Starboard.findOne({ originMessageId: message.id });
 
     try {
-        // Below threshold: tear down any existing post so it doesn't linger.
-        if (count < threshold) {
+        // Below threshold, or not allowed here: tear down any existing post so
+        // it doesn't linger.
+        if (count < threshold || exposed) {
             if (existing) {
                 const stale = await starChannel.messages.fetch(existing.starboardMessageId).catch(() => null);
                 if (stale) await stale.delete().catch(() => {});
@@ -179,4 +195,4 @@ async function removeForDeletedOrigins(guild, messageIds) {
     return records.length;
 }
 
-module.exports = { syncStarboard, removeForDeletedOrigins };
+module.exports = { syncStarboard, removeForDeletedOrigins, wouldExpose };

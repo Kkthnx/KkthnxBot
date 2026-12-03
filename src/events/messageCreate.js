@@ -9,6 +9,9 @@ const config = require('../../config.json');
 const { evaluateContentFilter, enforceContentFilter, runAntiSpam } = require('../utils/autoMod');
 const { getGuildConfig } = require('../utils/guildConfigCache');
 const { handleLuaErrorMessage } = require('../utils/luaErrors');
+const { handleAutoAnswer } = require('../utils/autoAnswer');
+const { noteTicketActivity } = require('../utils/ticketManager');
+const { noteBugReply } = require('../utils/bugReportManager');
 const logger = require('../utils/logger');
 
 const AS = config.moderation?.antiSpam || {};
@@ -18,6 +21,12 @@ module.exports = {
     async execute(message) {
         // Ignore bot messages and DMs.
         if (message.author.bot || !message.guild) return;
+
+        // A person spoke in a ticket, so it is not idle. Cheap for every other
+        // channel: it returns before touching the database.
+        noteTicketActivity(message).catch(err => logger.warn(`[TICKET] Activity note failed: ${err.message}`));
+        // A reply with the Lua error or a screenshot lifts a Needs Info report.
+        noteBugReply(message).catch(err => logger.warn(`[BUG] Reply check failed: ${err.message}`));
 
         const guildConfig = await getGuildConfig(message.guild.id) || {};
 
@@ -38,9 +47,17 @@ module.exports = {
 
         // Long Lua error pastes move into a thread with any known fix.
         try {
-            await handleLuaErrorMessage(message);
+            if (await handleLuaErrorMessage(message)) return;
         } catch (err) {
             logger.error('Lua error handling failed:', err);
+        }
+
+        // Plain questions and bug reports in the support channels get an FAQ
+        // answer or the Report a bug button when the match is clear.
+        try {
+            await handleAutoAnswer(message);
+        } catch (err) {
+            logger.error('Auto answer failed:', err);
         }
     },
 };

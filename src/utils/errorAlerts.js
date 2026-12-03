@@ -19,6 +19,9 @@ class DiscordErrorTransport extends TransportStream {
         this.channelId = opts.channelId;
         this.lastSent = 0;
         this.throttleMs = opts.throttleMs ?? 5000;
+        // Errors that landed inside the throttle window. They used to vanish
+        // without a trace, so a storm looked like a single error.
+        this.suppressed = 0;
     }
 
     log(info, callback) {
@@ -26,8 +29,12 @@ class DiscordErrorTransport extends TransportStream {
 
         if (info.level === 'error') {
             const now = Date.now();
-            if (now - this.lastSent >= this.throttleMs) {
+            if (now - this.lastSent < this.throttleMs) {
+                this.suppressed += 1;
+            } else {
                 this.lastSent = now;
+                const skipped = this.suppressed;
+                this.suppressed = 0;
                 const channel = this.client.channels.cache.get(this.channelId);
                 if (channel) {
                     const body = String(info.stack || info.message || 'Unknown error').slice(0, 1800);
@@ -35,7 +42,7 @@ class DiscordErrorTransport extends TransportStream {
                         .setColor(0xff6b6b)
                         .setTitle('⚠️ Bot Error')
                         .setDescription('```\n' + body + '\n```')
-                        .setFooter({ text: `Shard ${info.shard ?? 0}` })
+                        .setFooter({ text: `Shard ${info.shard ?? 0}${skipped ? `, ${skipped} more error${skipped === 1 ? '' : 's'} since the last alert, see the log` : ''}` })
                         .setTimestamp();
                     channel.send({ embeds: [embed] }).catch(() => { /* never let alerting throw */ });
                 }

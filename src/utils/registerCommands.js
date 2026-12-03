@@ -5,12 +5,29 @@
  * prohibited. See the LICENSE file for full terms.
  */
 
+const crypto = require('crypto');
 const { REST, Routes } = require('discord.js');
 const logger = require('./logger');
 const config = require('../../config.json');
 const BotState = require('../database/BotStateSchema');
 
 const REGISTER_MIN_INTERVAL_MS = (config.tuning && config.tuning.commandRegisterMinIntervalMs) || 60 * 60 * 1000;
+
+/** Stable fingerprint of the command definitions being registered. */
+function commandHash(body) {
+    return crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex');
+}
+
+/**
+ * Whether this boot can skip registering. Only a recent registration of the
+ * same commands counts: a deploy that adds or changes a command used to wait
+ * out the whole interval before Discord saw it.
+ */
+function shouldSkipRegister(state, hash, now = Date.now()) {
+    if (!state || !state.lastCommandRegisterAt) return false;
+    if (state.lastCommandHash !== hash) return false;
+    return now - new Date(state.lastCommandRegisterAt).getTime() < REGISTER_MIN_INTERVAL_MS;
+}
 
 /**
  * Registers all loaded slash commands to the configured guild. Called on
@@ -24,24 +41,25 @@ async function registerGuildCommands(client) {
         return;
     }
 
-    // Skip when a recent boot already registered. In a crash loop, shard 0
-    // respawning every minute would burn the command-registration rate limit
-    // and slow recovery; the timestamp persists across restarts in BotState.
+    const body = [...client.commands.values()].map(cmd => cmd.data.toJSON());
+    const hash = commandHash(body);
+    const clientId = process.env.CLIENT_ID || client.user.id;
+
+    // Skip when a recent boot already registered these same commands. In a
+    // crash loop, shard 0 respawning every minute would burn the
+    // command-registration rate limit and slow recovery; the timestamp and
+    // hash persist across restarts in BotState.
     try {
-        const state = await BotState.findOne({ guildId }, { lastCommandRegisterAt: 1 }).lean();
-        const last = state && state.lastCommandRegisterAt
-            ? new Date(state.lastCommandRegisterAt).getTime()
-            : 0;
-        if (Date.now() - last < REGISTER_MIN_INTERVAL_MS) {
-            logger.info(`[DEPLOY] Commands registered ${Math.round((Date.now() - last) / 60000)}m ago, skipping re-register.`);
+        const state = await BotState.findOne({ guildId }, { lastCommandRegisterAt: 1, lastCommandHash: 1 }).lean();
+        if (shouldSkipRegister(state, hash)) {
+            const minutes = Math.round((Date.now() - new Date(state.lastCommandRegisterAt).getTime()) / 60000);
+            logger.info(`[DEPLOY] Same commands registered ${minutes}m ago, skipping re-register.`);
             return;
         }
     } catch (err) {
         logger.warn('[DEPLOY] Could not read last registration time, registering anyway:', err.message);
     }
 
-    const body = [...client.commands.values()].map(cmd => cmd.data.toJSON());
-    const clientId = process.env.CLIENT_ID || client.user.id;
     const rest = new REST().setToken(process.env.TOKEN);
 
     try {
@@ -49,7 +67,7 @@ async function registerGuildCommands(client) {
         logger.info(`[DEPLOY] Auto-registered ${data.length} guild command(s).`);
         await BotState.findOneAndUpdate(
             { guildId },
-            { lastCommandRegisterAt: new Date() },
+            { lastCommandRegisterAt: new Date(), lastCommandHash: hash },
             { upsert: true }
         ).catch(err => logger.warn('[DEPLOY] Could not record registration time:', err.message));
     } catch (err) {
@@ -57,4 +75,4 @@ async function registerGuildCommands(client) {
     }
 }
 
-module.exports = { registerGuildCommands };
+module.exports = { registerGuildCommands, commandHash, shouldSkipRegister };

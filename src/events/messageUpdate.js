@@ -6,7 +6,7 @@
  */
 
 const { getAuditChannel, postAudit } = require('../utils/auditLog');
-const { evaluateContentFilter, enforceContentFilter } = require('../utils/autoMod');
+const { evaluateContentFilter, enforceContentFilter, checkEditedLinks } = require('../utils/autoMod');
 const { getGuildConfig } = require('../utils/guildConfigCache');
 const logger = require('../utils/logger');
 
@@ -21,21 +21,27 @@ module.exports = {
         try {
             if (!newMessage.guild) return;
             if (newMessage.author?.bot) return;
-            // Skip uncached (partial) originals so we don't log false edits when
-            // Discord adds embed unfurls to old messages we never had content for.
-            if (oldMessage.partial) return;
-            // Only content edits matter here. Embed unfurls fire this too.
-            if (oldMessage.content === newMessage.content) return;
+            // Only content edits matter. Embed unfurls fire this too, and with a
+            // cached original that is easy to tell apart.
+            if (!oldMessage.partial && oldMessage.content === newMessage.content) return;
 
-            // Run the word filter on the edit. Without this, posting something
-            // clean and editing it into a slur walked straight past the filter.
-            // The audit entry below still logs the edit, so mods see what it
-            // was changed to.
-            if (!newMessage.partial && newMessage.author) {
+            // Run the word filter and the link checks on the edit. Without this,
+            // posting something clean and editing it into a slur or a scam link
+            // walked straight past both. An uncached original (older than the
+            // message cache, or from before a restart) is checked too, since we
+            // can't tell whether its content changed, and those are exactly the
+            // old posts someone would edit to slip past the filter.
+            if (!newMessage.partial && newMessage.author && typeof newMessage.content === 'string') {
                 const guildConfig = await getGuildConfig(newMessage.guild.id) || {};
                 const violation = evaluateContentFilter(newMessage, guildConfig);
                 if (violation) await enforceContentFilter(newMessage, violation, guildConfig);
+                else await checkEditedLinks(newMessage, guildConfig);
             }
+
+            // Skip the audit entry for uncached originals so we don't log false
+            // edits when Discord adds embed unfurls to old messages we never had
+            // content for.
+            if (oldMessage.partial) return;
 
             const channel = await getAuditChannel(newMessage.guild);
             if (!channel) return;

@@ -47,6 +47,8 @@ module.exports = {
         require('../utils/releaseFeed').startReleaseFeed(client);
         require('../utils/bugReportManager').startIssueSync(client);
         require('../utils/showcaseManager').startShowcaseRotation(client);
+        require('../utils/faqInsights').startFaqDigest(client);
+        require('../utils/ticketManager').startIdleTicketSweep(client);
 
         // Warm the reaction-role menu cache so reactions skip the DB.
         require('../utils/reactionRoleManager').loadMenuCache()

@@ -8,6 +8,7 @@
 const { ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
 const { getGuildConfig } = require('./guildConfigCache');
 const { brandedEmbed, COLORS, footerFor } = require('./brand');
+const { isSelfAssignable } = require('./roleSafety');
 const logger = require('./logger');
 
 const SELECT_ID = 'roles:self';
@@ -30,7 +31,8 @@ function buildSelfRolesRow(selfRoles, memberRoleIds = null, guild = null) {
     // Drop any roles whose Discord role no longer exists so deleted roles can
     // never appear in the menu (even before the config is pruned).
     let roles = selfRoles || [];
-    if (guild) roles = roles.filter(r => guild.roles.cache.has(r.roleId));
+    // Roles that gained staff permissions since they were listed are hidden.
+    if (guild) roles = roles.filter(r => guild.roles.cache.has(r.roleId) && isSelfAssignable(guild.roles.cache.get(r.roleId), guild));
     if (roles.length === 0) return null;
 
     const options = roles.slice(0, 25).map(r => {
@@ -82,8 +84,9 @@ async function handleOpenPicker(interaction) {
  */
 async function handleSelfRoleSelect(interaction) {
     const cfg = await getGuildConfig(interaction.guild.id) || {};
-    // Only act on managed roles that still exist in the guild.
-    const managed = (cfg.selfRoles || []).map(r => r.roleId).filter(id => interaction.guild.roles.cache.has(id));
+    // Only act on listed roles that still exist and are still safe to give out.
+    const managed = (cfg.selfRoles || []).map(r => r.roleId)
+        .filter(id => isSelfAssignable(interaction.guild.roles.cache.get(id), interaction.guild));
     if (managed.length === 0) {
         return interaction.reply({ content: 'Self-roles are not set up on this server.', flags: MessageFlags.Ephemeral });
     }

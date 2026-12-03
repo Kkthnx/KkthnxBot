@@ -21,10 +21,17 @@ const ticketSchema = new mongoose.Schema({
     closedById: { type: String, default: null },
     closeReason: { type: String, default: null },
     closedAt: { type: Date, default: null },
+    // The staff member handling it, set by the Claim button.
+    claimedById: { type: String, default: null },
+    // Last message from a person in the channel, and when the idle warning went
+    // out. A ticket left silent gets a warning, then closes itself.
+    lastActivityAt: { type: Date, default: Date.now },
+    idleWarnedAt: { type: Date, default: null },
 }, { timestamps: true });
 
 ticketSchema.index({ guildId: 1, number: 1 }, { unique: true });
 ticketSchema.index({ channelId: 1 });
+ticketSchema.index({ status: 1, lastActivityAt: 1 });
 // One open ticket per member. The unique partial index makes this hold even
 // when two button clicks race each other.
 ticketSchema.index(

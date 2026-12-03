@@ -14,7 +14,7 @@ jest.mock('../src/utils/moderationManager', () => ({
 }));
 
 const { tryRecordInfraction, checkStrikeEscalation } = require('../src/utils/moderationManager');
-const { evaluateContentFilter, enforceContentFilter, runAntiSpam } = require('../src/utils/autoMod');
+const { evaluateContentFilter, enforceContentFilter, runAntiSpam, checkEditedLinks } = require('../src/utils/autoMod');
 const { _clearAll: clearAntiSpam } = require('../src/utils/antiSpam');
 
 let nextId = 1;
@@ -229,3 +229,34 @@ describe('runAntiSpam', () => {
         expect(msg.delete).not.toHaveBeenCalled();
     });
 });
+
+describe('checkEditedLinks', () => {
+    test('an edit that adds a scam link is removed and warned', async () => {
+        const msg = makeMessage({ content: 'free nitro at disc0rdnitro.com' });
+        expect(await checkEditedLinks(msg, {})).toBe(true);
+        expect(msg.delete).toHaveBeenCalled();
+        expect(tryRecordInfraction).toHaveBeenCalledWith(expect.objectContaining({ type: 'warn' }));
+    });
+
+    test('a clean edit is left alone', async () => {
+        const msg = makeMessage({ content: 'fixed my typo' });
+        expect(await checkEditedLinks(msg, {})).toBe(false);
+        expect(msg.delete).not.toHaveBeenCalled();
+    });
+
+    test('staff and guilds with anti-spam off are skipped', async () => {
+        const staff = makeMessage({ content: 'free nitro at disc0rdnitro.com' });
+        staff.member.permissions.has = () => true;
+        expect(await checkEditedLinks(staff, {})).toBe(false);
+
+        const off = makeMessage({ content: 'free nitro at disc0rdnitro.com' });
+        expect(await checkEditedLinks(off, { antiSpamEnabled: false })).toBe(false);
+        expect(off.delete).not.toHaveBeenCalled();
+    });
+
+    test('edits never count toward the flood limit', async () => {
+        for (let i = 0; i < 10; i++) await checkEditedLinks(makeMessage({ content: 'same text' }), {});
+        expect(tryRecordInfraction).not.toHaveBeenCalled();
+    });
+});
+

@@ -5,6 +5,7 @@
  * prohibited. See the LICENSE file for full terms.
  */
 
+const { selfAssignBlock } = require('../../utils/roleSafety');
 const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags, InteractionContextType } = require('discord.js');
 const ReactionRole = require('../../database/ReactionRoleSchema');
 const { buildMenuEmbed, parseEmojiInput, trackMenu, untrackMenu } = require('../../utils/reactionRoleManager');
@@ -61,12 +62,15 @@ module.exports = {
                 pairs: [],
             });
 
+            // Acknowledge first. Posting can take longer than the 3 seconds Discord
+            // allows before the first reply, which used to drop the confirmation.
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
             const posted = await interaction.channel.send({ embeds: [buildMenuEmbed(doc)] });
             doc.messageId = posted.id;
             await doc.save();
             trackMenu(posted.id);
 
-            return interaction.reply({ content: `Menu created. Add roles with \`/reactionrole add message_id:${posted.id}\`.`, flags: MessageFlags.Ephemeral });
+            return interaction.editReply(`Menu created. Add roles with \`/reactionrole add message_id:${posted.id}\`.`);
         }
 
         const messageId = interaction.options.getString('message_id').trim();
@@ -91,9 +95,8 @@ module.exports = {
             if (doc.pairs.length >= MAX_PAIRS) return interaction.reply({ content: `A menu can hold at most ${MAX_PAIRS} roles.`, flags: MessageFlags.Ephemeral });
 
             const role = interaction.options.getRole('role');
-            if (role.position >= interaction.guild.members.me.roles.highest.position) {
-                return interaction.reply({ content: 'That role is above my highest role, so I can not assign it.', flags: MessageFlags.Ephemeral });
-            }
+            const blocked = selfAssignBlock(role, interaction.guild, interaction.member);
+            if (blocked) return interaction.reply({ content: blocked, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
 
             const { key, display, reactable } = parseEmojiInput(interaction.options.getString('emoji'));
             if (doc.pairs.some(p => p.emoji === key)) return interaction.reply({ content: 'That emoji is already used on this menu.', flags: MessageFlags.Ephemeral });

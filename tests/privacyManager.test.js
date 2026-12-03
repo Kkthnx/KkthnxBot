@@ -17,6 +17,7 @@ const MODELS = {
     TagSchema: 'Tag',
     TicketSchema: 'Ticket',
     BugReportSchema: 'BugReport',
+    UnansweredSchema: 'Unanswered',
 };
 
 // One shared record of every call, so a test can assert which collections were
@@ -79,6 +80,7 @@ describe('exportUserData', () => {
             tags: [],
             tickets: [],
             bugReports: [],
+            unansweredQuestions: [],
         });
         expect(typeof out.exportedAt).toBe('string');
     });
@@ -114,8 +116,12 @@ describe('deleteUserData', () => {
         expect(result).toMatchObject({ suggestionsKept: 3, bugReportsKept: 3, ticketsKept: 3 });
     });
 
+    test('deletes logged support questions outright', () => {
+        expect(touched('Unanswered', 'deleteMany')).toHaveLength(1);
+    });
+
     test('reports what it did so the confirmation can be specific', () => {
-        expect(result).toMatchObject({ remindersDeleted: 2, giveawaysUpdated: 1 });
+        expect(result).toMatchObject({ remindersDeleted: 2, giveawaysUpdated: 1, questionsDeleted: 2 });
     });
 
     test('never touches another guild', () => {

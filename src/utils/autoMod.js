@@ -216,23 +216,46 @@ async function blockLink(message, guildConfig, { notice, reason }) {
  * @param {import('discord.js').Message} message
  * @param {object} guildConfig
  */
-async function runAntiSpam(message, guildConfig) {
-    // Members who can manage messages are trusted and exempt.
-    if (message.member?.permissions.has(PermissionFlagsBits.ManageMessages)) return false;
+/** Members who can manage messages are trusted and skip anti-spam. */
+function isSpamExempt(message) {
+    return Boolean(message.member?.permissions.has(PermissionFlagsBits.ManageMessages));
+}
 
-    const key = `${message.author.id}-${message.guild.id}`;
-    const timeoutMs = (AS.timeoutMinutes ?? 5) * 60 * 1000;
-
-    // 1. Invite links
+/** Invite and scam link checks. True when the message was removed. */
+async function runLinkChecks(message, guildConfig) {
+    // Invite links
     if (AS.blockInvites && containsInvite(message.content)) {
         return blockLink(message, guildConfig, { notice: "posting invite links isn't allowed here.", reason: 'posted an invite link' });
     }
 
-    // 1b. Phishing / scam domains (fake Nitro, Steam). Same handling as invites:
+    // Phishing / scam domains (fake Nitro, Steam). Same handling as invites:
     // these are the links that actually compromise accounts.
     if (containsScamDomain(message.content)) {
         return blockLink(message, guildConfig, { notice: "that link looks like a phishing scam and isn't allowed here.", reason: 'posted a phishing/scam link' });
     }
+    return false;
+}
+
+/**
+ * The link checks for an edited message. Rate and duplicate checks stay with
+ * new messages, but a clean post edited to carry an invite or a scam link used
+ * to stay up, since only messageCreate looked for links.
+ * @returns {Promise<boolean>} whether the message was removed
+ */
+async function checkEditedLinks(message, guildConfig) {
+    if (guildConfig.antiSpamEnabled === false || AS.enabled === false) return false;
+    if (isSpamExempt(message)) return false;
+    return runLinkChecks(message, guildConfig);
+}
+
+async function runAntiSpam(message, guildConfig) {
+    if (isSpamExempt(message)) return false;
+
+    const key = `${message.author.id}-${message.guild.id}`;
+    const timeoutMs = (AS.timeoutMinutes ?? 5) * 60 * 1000;
+
+    // 1. Invite and scam links
+    if (await runLinkChecks(message, guildConfig)) return true;
 
     // 2. Mass mentions
     if (mentionCount(message) > (AS.maxMentions ?? 5)) {
@@ -270,5 +293,6 @@ module.exports = {
     evaluateContentFilter,
     enforceContentFilter,
     runAntiSpam,
+    checkEditedLinks,
     postTempNotice,
 };

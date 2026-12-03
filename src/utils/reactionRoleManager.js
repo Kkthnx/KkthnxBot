@@ -8,6 +8,7 @@
 const { EmbedBuilder } = require('discord.js');
 const ReactionRole = require('../database/ReactionRoleSchema');
 const { PALETTE, footerFor } = require('./brand');
+const { isSelfAssignable } = require('./roleSafety');
 const logger = require('./logger');
 
 // In-memory set of message IDs that are reaction-role menus. Reactions fire a
@@ -87,11 +88,20 @@ async function handleReactionRole(reaction, user, add) {
 
         const role = message.guild.roles.cache.get(pair.roleId);
         if (!role) return;
-        // Can't hand out a role above the bot's own highest role.
+        // Can't touch a role above the bot's own highest role.
         if (role.position >= message.guild.members.me.roles.highest.position) return;
 
-        if (add) await member.roles.add(role).catch(() => {});
-        else await member.roles.remove(role).catch(() => {});
+        // Handing out is checked again here, since a role's permissions can
+        // change after it went on the menu. Taking a role off is always fine.
+        if (add) {
+            if (!isSelfAssignable(role, message.guild)) {
+                logger.warn(`[REACTIONROLE] Refused to give ${role.id}: it has staff permissions or cannot be self-assigned.`);
+                return;
+            }
+            await member.roles.add(role).catch(() => {});
+        } else {
+            await member.roles.remove(role).catch(() => {});
+        }
     } catch (err) {
         logger.error('[REACTIONROLE] handler failed:', err);
     }

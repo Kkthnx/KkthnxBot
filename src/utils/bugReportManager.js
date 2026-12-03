@@ -31,6 +31,8 @@ const { logModAction } = require('./moderationManager');
 const { createIssue, getIssueState, hasToken } = require('./githubIssues');
 const { startPolling } = require('./scheduler');
 const { isSnowflake } = require('./snowflake');
+const { tokens } = require('./autoAnswer');
+const { parseLuaError } = require('./luaErrors');
 const logger = require('./logger');
 
 const ID = {
@@ -140,6 +142,21 @@ function buildIssue(report, { postUrl } = {}) {
         body: lines.join('\n'),
         labels: ['bug'],
     };
+}
+
+/**
+ * What a failed GitHub call means for whoever runs the bot. The raw "GitHub
+ * API 403" told a reviewer nothing about what to change.
+ */
+function githubFailureHint(err, repo) {
+    switch (err && err.status) {
+    case 401: return 'GitHub rejected the token. It may be expired or pasted wrong. Make a new one and update GITHUB_TOKEN, then restart the bot.';
+    case 403: return `The token is not allowed to write issues on ${repo}. Give it Issues: Read and write on that repository. If the repository belongs to an organization, the organization may also have to approve the token.`;
+    case 404: return `GitHub cannot see ${repo} with this token. Check the token has access to that repository, and SUPPORT_GITHUB_REPO if you set it.`;
+    case 410: return `Issues are turned off on ${repo}.`;
+    case 422: return 'GitHub refused the issue content.';
+    default: return err && err.message ? err.message : 'Unknown error.';
+    }
 }
 
 /** Maps a closed GitHub issue to the report status. */
@@ -305,11 +322,64 @@ async function handleMainModal(interaction) {
         new ButtonBuilder().setCustomId(ID.addExtra).setLabel('Add error and screenshot').setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId(ID.submit).setLabel('Submit without them').setStyle(ButtonStyle.Secondary),
     );
+    const similar = await findSimilarReports(interaction.guild.id, f.getTextInputValue(FIELD.summary));
     return interaction.reply({
-        content: 'Almost done. Do you have the Lua error text or a screenshot? Reports without either are tagged Needs Info.',
+        content: promptWithDuplicates(similar),
         components: [row],
         flags: MessageFlags.Ephemeral,
     });
+}
+
+// ---------------------------------------------------------------------------
+// Possible duplicates, shown before the member files
+// ---------------------------------------------------------------------------
+
+const OPEN_STATUSES = ['new', 'needs_info', 'filed'];
+const DUPLICATE_SCAN = 200;
+const DUPLICATE_SHOWN = 3;
+
+/**
+ * Open reports whose summary shares enough words with this one, best first.
+ * Needs two shared words covering half of the shorter summary, so "bags" alone
+ * never flags every bag report.
+ */
+function rankSimilar(summary, reports, limit = DUPLICATE_SHOWN) {
+    const words = tokens(summary);
+    if (words.size < 2) return [];
+    const scored = [];
+    for (const r of reports) {
+        const theirs = tokens(r.summary);
+        if (!theirs.size) continue;
+        let shared = 0;
+        for (const w of words) if (theirs.has(w)) shared += 1;
+        const score = shared / Math.min(words.size, theirs.size);
+        if (shared >= 2 && score >= 0.5) scored.push({ report: r, score });
+    }
+    return scored.sort((a, b) => b.score - a.score).slice(0, limit).map(s => s.report);
+}
+
+async function findSimilarReports(guildId, summary) {
+    try {
+        const open = await BugReport.find(
+            { guildId, status: { $in: OPEN_STATUSES }, threadId: { $ne: null } },
+            { number: 1, summary: 1, threadId: 1 },
+        ).sort({ createdAt: -1 }).limit(DUPLICATE_SCAN).lean();
+        return rankSimilar(summary, open);
+    } catch (err) {
+        // A failed lookup must never block filing a report.
+        logger.warn(`[BUG] Duplicate check failed: ${err.message}`);
+        return [];
+    }
+}
+
+function promptWithDuplicates(similar) {
+    const lines = ['Almost done. Do you have the Lua error text or a screenshot? Reports without either are tagged Needs Info.'];
+    if (similar.length) {
+        lines.push('', 'These open reports look similar. If one is your bug, add your details in its post instead of filing a new one:');
+        for (const r of similar) lines.push(`• Bug #${r.number}, <#${r.threadId}>`);
+        lines.push('-# Not the same? Carry on below.');
+    }
+    return lines.join('\n');
 }
 
 async function nextBugNumber(guildId) {
@@ -430,7 +500,7 @@ async function handleReview(interaction, approve) {
         return interaction.reply(ephemeral('Only Developers and Moderators can review bug drafts.'));
     }
     if (approve && !hasToken()) {
-        return interaction.reply(ephemeral('GITHUB_TOKEN is not set, so the bot cannot file issues.'));
+        return interaction.reply(ephemeral("GITHUB_TOKEN is not set, so the bot cannot file issues. Add the token to the bot's .env (or its host's environment settings) and restart the bot."));
     }
 
     // Claim the report so two reviewers cannot both act on it.
@@ -453,7 +523,7 @@ async function handleReview(interaction, approve) {
         } catch (err) {
             logger.error(`[BUG] GitHub issue for #${report.number} failed:`, err);
             await BugReport.updateOne({ _id: reportId }, { status: claimed.status, reviewedById: null });
-            return interaction.followUp(ephemeral(`Filing on GitHub failed (${err.message}). The draft is still open.`));
+            return interaction.followUp(ephemeral(`Filing on GitHub failed. ${githubFailureHint(err, supportSettings().repo)} The draft is still open.`));
         }
         await BugReport.updateOne({ _id: reportId }, { issueNumber: issue.number, issueUrl: issue.url });
         await setThreadState(guild, report, `Filed on GitHub as ${issue.url}. You will get a reply here when it is closed.`);
@@ -467,6 +537,57 @@ async function handleReview(interaction, approve) {
         guild, moderator: user, title: `Bug #${report.number} ${approve ? 'filed on GitHub' : 'not filed'}`,
         fields: [{ name: 'Post', value: report.threadId ? `<#${report.threadId}>` : 'unknown', inline: true }],
     });
+}
+
+// ---------------------------------------------------------------------------
+// Needs Info follow-ups
+// ---------------------------------------------------------------------------
+
+/** The Lua error and screenshot a reply in a bug post adds, if any. */
+function extrasFromReply(message) {
+    const extras = {};
+    const parsed = parseLuaError(message.content);
+    if (parsed) extras.luaError = parsed.text.slice(0, LIMIT.lua);
+    const atts = message.attachments ? [...message.attachments.values()] : [];
+    const image = atts.find(a => String(a.contentType || '').startsWith('image/'));
+    if (image) extras.screenshotUrl = image.url;
+    return extras;
+}
+
+/**
+ * A report tagged Needs Info used to keep that tag forever, even after the
+ * reporter posted the error or a screenshot in the thread. A reply carrying
+ * either now fills the gap in the report, retags it New and refreshes the
+ * staff draft, so an approval files the complete report. Cheap for every
+ * other message: it returns before touching the database.
+ * @returns {Promise<boolean>} whether a report was updated
+ */
+async function noteBugReply(message, env = process.env) {
+    const { forumId } = bugSettings(env);
+    if (!forumId || message.channel?.parentId !== forumId) return false;
+    const extras = extrasFromReply(message);
+    if (!extras.luaError && !extras.screenshotUrl) return false;
+
+    const current = await BugReport.findOne({ threadId: message.channelId, status: 'needs_info' }).lean();
+    if (!current) return false;
+    // Only fill what is missing. A later paste never replaces the first error.
+    const set = { status: 'new' };
+    if (extras.luaError && !current.luaError) set.luaError = extras.luaError;
+    if (extras.screenshotUrl && !current.screenshotUrl) set.screenshotUrl = extras.screenshotUrl;
+    const report = await BugReport.findOneAndUpdate(
+        { _id: current._id, status: 'needs_info' }, { $set: set }, { returnDocument: 'after' },
+    ).lean();
+    if (!report) return false;
+
+    await setThreadState(message.guild, report, 'Thanks, that is what staff needed. This report is tagged **New** again.');
+    if (report.draftChannelId && report.draftMessageId) {
+        const threadUrl = `https://discord.com/channels/${report.guildId}/${report.threadId}`;
+        const draftChannel = message.guild.channels.cache.get(report.draftChannelId);
+        await draftChannel?.messages?.edit(report.draftMessageId, buildReviewMessage(report, threadUrl))
+            .catch(err => logger.warn(`[BUG] Could not refresh the draft for #${report.number}: ${err.message}`));
+    }
+    logger.info(`[BUG] #${report.number} moved from Needs Info to New after a reply.`);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -486,6 +607,10 @@ async function syncFiledIssues(client) {
             state = await getIssueState(repo, report.issueNumber);
         } catch (err) {
             logger.warn(`[BUG] Issue #${report.issueNumber} check failed: ${err.message}`);
+            // Back of the queue as well. A deleted or moved issue fails every
+            // time, and left at the front a batch of those stopped every other
+            // report from ever being checked.
+            await BugReport.updateOne({ _id: report._id }, { $set: { updatedAt: new Date() } }, { timestamps: false }).catch(() => {});
             continue;
         }
         if (state.state !== 'closed') {
@@ -552,4 +677,5 @@ module.exports = {
     putDraft, takeDraft, _resetDrafts,
     buildMainModal, buildExtraModal, buildPanelPost, buildReportMessage, buildReviewMessage, imageExtension,
     openWizard, handleBugButton, handleBugModal, handleReview, syncFiledIssues, startIssueSync, postPanel,
+    rankSimilar, promptWithDuplicates, githubFailureHint, extrasFromReply, noteBugReply,
 };

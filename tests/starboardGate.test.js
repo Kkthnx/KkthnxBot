@@ -99,3 +99,34 @@ describe('syncStarboard gating', () => {
         expect(reaction.fetch).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('wouldExpose', () => {
+    const { wouldExpose } = require('../src/utils/starboardManager');
+    const { ChannelType, PermissionFlagsBits } = require('discord.js');
+    const everyone = { id: 'everyone' };
+    const channel = ({ publicView = true, type = ChannelType.GuildText, nsfw = false } = {}) => ({
+        type, nsfw,
+        permissionsFor: () => ({ has: p => p === PermissionFlagsBits.ViewChannel && publicView }),
+    });
+
+    test('public chat can go to a public starboard', () => {
+        expect(wouldExpose(channel(), channel(), everyone)).toBe(false);
+    });
+
+    test('a staff-only channel or ticket never reaches a public starboard', () => {
+        expect(wouldExpose(channel({ publicView: false }), channel(), everyone)).toBe(true);
+    });
+
+    test('a private starboard may take private messages', () => {
+        expect(wouldExpose(channel({ publicView: false }), channel({ publicView: false }), everyone)).toBe(false);
+    });
+
+    test('private threads and age-restricted channels stay put', () => {
+        expect(wouldExpose(channel({ type: ChannelType.PrivateThread }), channel(), everyone)).toBe(true);
+        expect(wouldExpose(channel({ nsfw: true }), channel(), everyone)).toBe(true);
+    });
+
+    test('unreadable permissions count as private', () => {
+        expect(wouldExpose({ type: ChannelType.GuildText, permissionsFor: () => null }, channel(), everyone)).toBe(true);
+    });
+});

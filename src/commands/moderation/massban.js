@@ -15,7 +15,25 @@ const { isSnowflake } = require('../../utils/snowflake');
 // each with the same reason, reporting per-ID results.
 const MAX_TARGETS = 25;
 
+// Discord rejects a message over 2000 characters, and 25 failures with their
+// reasons can pass that, which used to leave the moderator with no result at all.
+const REPLY_MAX = 2000;
+
+function massbanSummary(banned, failed) {
+    const head = `🔨 Mass-ban done: **${banned.length}** banned, **${failed.length}** failed.`;
+    if (!failed.length) return head;
+    let text = `${head}\nFailed: `;
+    for (let n = 0; n < failed.length; n += 1) {
+        const piece = (n ? ', ' : '') + failed[n];
+        const rest = n ? `, and ${failed.length - n} more` : `${failed.length} entries, too long to list`;
+        if (text.length + piece.length + rest.length > REPLY_MAX) return text + rest;
+        text += piece;
+    }
+    return text;
+}
+
 module.exports = {
+    massbanSummary,
     data: new SlashCommandBuilder()
         .setName('massban')
         .setDescription('Ban several users by ID at once (raid cleanup)')
@@ -85,8 +103,6 @@ module.exports = {
             }
         }
 
-        const lines = [`🔨 Mass-ban done: **${banned.length}** banned, **${failed.length}** failed.`];
-        if (failed.length) lines.push(`Failed: ${failed.join(', ')}`);
-        return interaction.editReply({ content: lines.join('\n') });
+        return interaction.editReply({ content: massbanSummary(banned, failed) });
     },
 };

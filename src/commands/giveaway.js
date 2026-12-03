@@ -8,7 +8,7 @@
 const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags, InteractionContextType } = require('discord.js');
 const Giveaway = require('../database/GiveawaySchema');
 const { parseDuration, clampTimeout, humanizeDuration } = require('../utils/duration');
-const { buildGiveawayEmbed, buildGiveawayButton, pickWinners } = require('../utils/giveawayManager');
+const { buildGiveawayEmbed, buildGiveawayButton, drawRerollWinners } = require('../utils/giveawayManager');
 const logger = require('../utils/logger');
 
 module.exports = {
@@ -79,7 +79,13 @@ module.exports = {
         if (!existing.ended) return interaction.reply({ content: 'That giveaway hasn\'t ended yet.', flags: MessageFlags.Ephemeral });
         if (!existing.entries.length) return interaction.reply({ content: 'That giveaway had no entries to reroll.', flags: MessageFlags.Ephemeral });
 
-        const winners = pickWinners(existing.entries, existing.winnerCount);
+        // The update, fetch and edit below can pass the 3 seconds Discord allows
+        // before the first reply.
+        await interaction.deferReply();
+        const winners = await drawRerollWinners(interaction.guild, existing.entries, existing.winners, existing.winnerCount);
+        if (!winners.length) {
+            return interaction.editReply({ content: 'Nobody who entered that giveaway is still in the server, so there is no one to reroll to.' });
+        }
         const g = await Giveaway.findOneAndUpdate(
             { _id: existing._id },
             { $set: { winners } },
@@ -96,7 +102,7 @@ module.exports = {
         }
 
         const link = `https://discord.com/channels/${g.guildId}/${g.channelId}/${g.messageId}`;
-        return interaction.reply({
+        return interaction.editReply({
             content: `🔁 Rerolled **${g.prize}**, new winner${winners.length === 1 ? '' : 's'}: ${winners.map(id => `<@${id}>`).join(', ')} [giveaway](${link})`,
             allowedMentions: { users: winners },
         });

@@ -35,6 +35,13 @@ function gatherCommandFiles(dir) {
 
 gatherCommandFiles(foldersPath);
 
+// Without these the PUT goes to an "undefined" route and fails with a vague 404.
+const missingEnv = ['TOKEN', 'CLIENT_ID', 'GUILD_ID'].filter(name => !process.env[name]);
+if (missingEnv.length > 0) {
+    logger.error(`Missing required environment variable(s): ${missingEnv.join(', ')}. Fill them in .env.`);
+    process.exit(1);
+}
+
 // Construct and prepare an instance of the REST module
 const rest = new REST().setToken(process.env.TOKEN);
 

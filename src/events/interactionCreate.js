@@ -13,6 +13,7 @@ const { APPEAL_MODAL_ID, handleAppealSubmit } = require('../utils/appealManager'
 const { VERIFY_ID, handleVerifyButton } = require('../utils/verifyManager');
 const { ID: TICKET_ID, handleTicketButton, handleModalSubmit: handleTicketModal } = require('../utils/ticketManager');
 const { ID: BUG_ID, handleBugButton, handleBugModal } = require('../utils/bugReportManager');
+const { FEEDBACK_PREFIX, handleAnswerFeedback } = require('../utils/autoAnswer');
 const { MessageFlags } = require('discord.js');
 const { consume } = require('../utils/commandCooldowns');
 const logger = require('../utils/logger');
@@ -115,6 +116,7 @@ module.exports = {
                 else if (interaction.customId.startsWith('suggest:')) await handleSuggestionButton(interaction);
                 else if (interaction.customId.startsWith('ticket:'))  await handleTicketButton(interaction);
                 else if (interaction.customId.startsWith(BUG_ID.prefix)) await handleBugButton(interaction);
+                else if (interaction.customId.startsWith(FEEDBACK_PREFIX)) await handleAnswerFeedback(interaction);
             } catch (error) {
                 logger.error('Button interaction error:', error);
                 await safeErrorReply(interaction, '`ERROR_500` : Something went wrong.');
