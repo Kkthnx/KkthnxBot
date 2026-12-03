@@ -74,7 +74,7 @@ async function handleOpenPicker(interaction) {
     }
     const embed = brandedEmbed({ color: COLORS.primary, footer: footerFor('Roles') })
         .setTitle('🎮 Pick Your Roles')
-        .setDescription('Select the games you play and the pings you want. Deselect to remove.');
+        .setDescription('Pick the roles you want. Deselect one to remove it.');
     return interaction.reply({ embeds: [embed], components: [row], flags: MessageFlags.Ephemeral });
 }
 

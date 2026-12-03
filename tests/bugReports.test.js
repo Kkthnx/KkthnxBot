@@ -27,6 +27,7 @@ const { PermissionFlagsBits } = require('discord.js');
 const BugReport = require('../src/database/BugReportSchema');
 const gh = require('../src/utils/githubIssues');
 const bug = require('../src/utils/bugReportManager');
+const cooldowns = require('../src/utils/commandCooldowns');
 
 const REPORT = {
     _id: 'r1', guildId: 'g', number: 3, reporterId: 'u1', flavor: 'retail',
@@ -38,6 +39,7 @@ const lean = value => ({ lean: () => ({ catch: async () => value, then: (r) => P
 beforeEach(() => {
     jest.clearAllMocks();
     bug._resetDrafts();
+    cooldowns._clearAll();
     gh.hasToken.mockReturnValue(true);
 });
 
@@ -205,6 +207,18 @@ describe('staff review', () => {
         expect(gh.createIssue).not.toHaveBeenCalled();
         expect(i.editReply.mock.calls[0][0].content).toMatch(/Not filed/);
     });
+
+    test('reject tells the reporter in their post', async () => {
+        BugReport.findOneAndUpdate.mockReturnValue(lean(REPORT));
+        const send = jest.fn(async () => {});
+        const thread = { archived: false, parent: null, send };
+        const i = reviewInteraction({ id: 'bug:reject:r1' });
+        i.guild.channels.fetch = jest.fn(async () => thread);
+        await bug.handleReview(i, false);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0][0].content).toMatch(/^<@u1> staff reviewed this report/);
+        expect(send.mock.calls[0][0].allowedMentions).toEqual({ users: ['u1'] });
+    });
 });
 
 describe('GitHub close sync', () => {
@@ -308,3 +322,50 @@ describe('Needs Info follow-ups', () => {
     });
 });
 
+describe('panel button cooldown', () => {
+    const press = () => ({
+        customId: bug.ID.start,
+        user: { id: 'u9' },
+        guild: { channels: { cache: new Map() } },
+        reply: jest.fn(async () => {}),
+        showModal: jest.fn(async () => {}),
+    });
+
+    test('a second press within the cooldown is refused', async () => {
+        const first = press();
+        await bug.handleBugButton(first);
+        expect(first.reply.mock.calls[0][0].content).not.toMatch(/just opened/);
+        const second = press();
+        await bug.handleBugButton(second);
+        expect(second.reply.mock.calls[0][0].content).toMatch(/You just opened a report\. Try again in \d+s\./);
+    });
+
+    test('the button shares the /bug command bucket', async () => {
+        cooldowns.consume('bug', 'u9', bug.START_COOLDOWN_S);
+        const i = press();
+        await bug.handleBugButton(i);
+        expect(i.reply.mock.calls[0][0].content).toMatch(/just opened/);
+    });
+});
+
+describe('deleted bug posts', () => {
+    const env = { BUG_FORUM_CHANNEL_ID: '111111111111111111' };
+
+    test('an open report on a deleted post is closed', async () => {
+        BugReport.updateOne.mockResolvedValueOnce({ modifiedCount: 1 });
+        expect(await bug.handleThreadDelete({ id: 't1', parentId: env.BUG_FORUM_CHANNEL_ID }, env)).toBe(true);
+        expect(BugReport.updateOne).toHaveBeenCalledWith(
+            { threadId: 't1', status: { $in: ['new', 'needs_info', 'filed'] } }, { $set: { status: 'closed' } },
+        );
+    });
+
+    test('a thread outside the bug forum is ignored', async () => {
+        expect(await bug.handleThreadDelete({ id: 't1', parentId: 'other' }, env)).toBe(false);
+        expect(BugReport.updateOne).not.toHaveBeenCalled();
+    });
+
+    test('a post with no open report reports nothing closed', async () => {
+        BugReport.updateOne.mockResolvedValueOnce({ modifiedCount: 0 });
+        expect(await bug.handleThreadDelete({ id: 't2', parentId: env.BUG_FORUM_CHANNEL_ID }, env)).toBe(false);
+    });
+});

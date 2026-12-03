@@ -33,6 +33,7 @@ const { startPolling } = require('./scheduler');
 const { isSnowflake } = require('./snowflake');
 const { tokens } = require('./autoAnswer');
 const { parseLuaError } = require('./luaErrors');
+const { consume } = require('./commandCooldowns');
 const logger = require('./logger');
 
 const ID = {
@@ -335,6 +336,8 @@ async function handleMainModal(interaction) {
 // ---------------------------------------------------------------------------
 
 const OPEN_STATUSES = ['new', 'needs_info', 'filed'];
+// Matches the /bug command cooldown, which uses the same bucket.
+const START_COOLDOWN_S = 60;
 const DUPLICATE_SCAN = 200;
 const DUPLICATE_SHOWN = 3;
 
@@ -529,7 +532,8 @@ async function handleReview(interaction, approve) {
         await setThreadState(guild, report, `Filed on GitHub as ${issue.url}. You will get a reply here when it is closed.`);
         await interaction.editReply({ content: `Approved by <@${user.id}>, filed as ${issue.url}`, components: [], allowedMentions: { parse: [] } });
     } else {
-        await setThreadState(guild, report, null);
+        // The reporter used to see only the tag change, with no word on why.
+        await setThreadState(guild, report, `<@${report.reporterId}> staff reviewed this report and are not filing it on GitHub. It may already be known, fixed, or not a KkthnxUI bug. Ask here if you have questions.`);
         await interaction.editReply({ content: `Not filed, reviewed by <@${user.id}>.`, components: [], allowedMentions: { parse: [] } });
     }
 
@@ -630,6 +634,20 @@ async function syncFiledIssues(client) {
     }
 }
 
+/**
+ * A deleted forum post left its report open, so the GitHub sync kept checking
+ * it and duplicate search kept offering it. Closes any open report on it.
+ * @returns {Promise<boolean>} whether a report was closed
+ */
+async function handleThreadDelete(thread, env = process.env) {
+    const { forumId } = bugSettings(env);
+    if (!forumId || !thread || thread.parentId !== forumId) return false;
+    const res = await BugReport.updateOne(
+        { threadId: thread.id, status: { $in: OPEN_STATUSES } }, { $set: { status: 'closed' } },
+    );
+    return Boolean(res && res.modifiedCount);
+}
+
 function startIssueSync(client) {
     if (!hasToken()) {
         logger.info('[BUG] GITHUB_TOKEN not set, GitHub issue sync is off.');
@@ -646,7 +664,13 @@ function startIssueSync(client) {
 
 async function handleBugButton(interaction) {
     const id = interaction.customId;
-    if (id === ID.start) return openWizard(interaction);
+    if (id === ID.start) {
+        // The panel button skipped the /bug cooldown, so it could be pressed to
+        // file reports back to back. Same bucket, so neither path dodges the other.
+        const { allowed, retryAfterMs } = consume('bug', interaction.user.id, START_COOLDOWN_S);
+        if (!allowed) return interaction.reply(ephemeral(`You just opened a report. Try again in ${Math.max(1, Math.ceil(retryAfterMs / 1000))}s.`));
+        return openWizard(interaction);
+    }
     if (id === ID.addExtra) return handleAddExtraButton(interaction);
     if (id === ID.submit) return handleSubmitButton(interaction);
     if (id.startsWith(ID.approve)) return handleReview(interaction, true);
@@ -677,5 +701,5 @@ module.exports = {
     putDraft, takeDraft, _resetDrafts,
     buildMainModal, buildExtraModal, buildPanelPost, buildReportMessage, buildReviewMessage, imageExtension,
     openWizard, handleBugButton, handleBugModal, handleReview, syncFiledIssues, startIssueSync, postPanel,
-    rankSimilar, promptWithDuplicates, githubFailureHint, extrasFromReply, noteBugReply,
+    rankSimilar, promptWithDuplicates, githubFailureHint, extrasFromReply, noteBugReply, handleThreadDelete, START_COOLDOWN_S,
 };

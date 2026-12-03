@@ -21,6 +21,7 @@ const { getModLogChannel } = require('./auditLog');
 const { logModAction } = require('./moderationManager');
 const { isSnowflake } = require('./snowflake');
 const { startPolling } = require('./scheduler');
+const { consume } = require('./commandCooldowns');
 const logger = require('./logger');
 
 const TYPES = {
@@ -212,6 +213,9 @@ function buildOpening(ticket) {
 const ephemeral = content => ({ content, flags: MessageFlags.Ephemeral });
 
 /** An open record whose channel is gone is closed, so the member is not stuck. */
+// Seconds between two tickets opened by the same member.
+const OPEN_COOLDOWN_S = 120;
+
 async function findLiveOpenTicket(guild, openerId) {
     const open = await Ticket.findOne({ guildId: guild.id, openerId, status: 'open' }).lean();
     if (!open) return null;
@@ -249,6 +253,10 @@ async function handleModalSubmit(interaction) {
 
     const existing = await findLiveOpenTicket(guild, user.id);
     if (existing) return interaction.editReply(`You already have an open ticket: <#${existing.channelId}>`);
+
+    // Opening and closing in a loop made a new staff-visible channel each time.
+    const { allowed, retryAfterMs } = consume('ticket-open', user.id, OPEN_COOLDOWN_S);
+    if (!allowed) return interaction.editReply(`You just opened a ticket. Try again in ${Math.max(1, Math.ceil(retryAfterMs / 1000))}s.`);
 
     // Reserve the ticket first. The unique index turns a double submit into a
     // duplicate-key error instead of two channels.
@@ -288,7 +296,10 @@ async function handleModalSubmit(interaction) {
 
     ticket.channelId = channel.id;
     await ticket.save();
-    await channel.send(buildOpening(ticket));
+    // A failed send used to throw past the reply, so the member saw the form
+    // spin forever while the channel already existed.
+    await channel.send(buildOpening(ticket))
+        .catch(err => logger.warn(`[TICKET] Opening message for #${ticket.number} failed: ${err.message}`));
     await logModAction({
         guild, moderator: user, title: `Ticket #${ticket.number} opened`,
         fields: [
@@ -623,7 +634,7 @@ async function handleChannelDelete(channel) {
 }
 
 module.exports = {
-    TYPES, ID,
+    TYPES, ID, OPEN_COOLDOWN_S,
     ticketSettings, channelNameFor, looksLikeTicket, isStaff, buildOverwrites, formatTranscript, sendTranscriptToOpener, setTicketGuest,
     buildPanel, buildModal, buildOpening,
     handleTicketButton, handleModalSubmit, closeTicket, handleChannelDelete, closeTicketForLeaver,
