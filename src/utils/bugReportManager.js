@@ -32,7 +32,8 @@ const { createIssue, getIssueState, hasToken } = require('./githubIssues');
 const { startPolling } = require('./scheduler');
 const { isSnowflake } = require('./snowflake');
 const { tokens } = require('./autoAnswer');
-const { parseLuaError } = require('./luaErrors');
+const { parseLuaError, stripFences } = require('./luaErrors');
+const { findWowheadRefs, refLabel, sharedRef } = require('./wowhead');
 const { consume } = require('./commandCooldowns');
 const logger = require('./logger');
 
@@ -48,11 +49,11 @@ const ID = {
 };
 const FIELD = {
     flavor: 'bug_flavor', game: 'bug_game', addon: 'bug_addon', summary: 'bug_summary',
-    steps: 'bug_steps', lua: 'bug_lua', shot: 'bug_shot',
+    steps: 'bug_steps', lua: 'bug_lua', shot: 'bug_shot', context: 'bug_context',
 };
 const FLAVORS = { retail: 'Retail', classic: 'Classic' };
 
-const LIMIT = { version: 40, summary: 1000, steps: 1000, lua: 4000 };
+const LIMIT = { version: 40, summary: 1000, steps: 1000, lua: 4000, context: 300 };
 const TITLE_MAX = 90;
 const DRAFT_TTL_MS = 15 * 60 * 1000;
 const MAX_DRAFTS = 500;
@@ -121,25 +122,31 @@ function fence(text) {
     return '```\n' + String(text).replace(/```/g, '``​`') + '\n```';
 }
 
+/** What the player was doing and the Wowhead links, one per line. */
+function contextLines(report) {
+    const lines = [];
+    if (report.context) lines.push(report.context);
+    for (const ref of report.gameRefs || []) lines.push(`[${refLabel(ref)}](${ref.url})`);
+    return lines;
+}
+
 /** The GitHub issue, in the same shape as the forum post. */
 function buildIssue(report, { postUrl } = {}) {
     const lines = [
         `**Flavor:** ${FLAVORS[report.flavor]}`,
         `**Game version:** ${report.gameVersion || 'not given'}`,
         `**KkthnxUI version:** ${report.addonVersion || 'not given'}`,
-        '',
-        '### What happened',
-        report.summary,
-        '',
-        '### Steps to reproduce',
-        report.steps || 'Not given.',
     ];
+    if (report.module) lines.push(`**Module:** ${report.module} (\`${report.errorAt}\`)`);
+    lines.push('', '### What happened', report.summary, '', '### Steps to reproduce', report.steps || 'Not given.');
+    const context = contextLines(report);
+    if (context.length) lines.push('', '### Game context', ...context);
     if (report.luaError) lines.push('', '### Lua error', fence(report.luaError));
     // Discord file links expire, so the issue points at the post instead.
     if (report.screenshotUrl) lines.push('', 'A screenshot is attached to the Discord post.');
     if (postUrl) lines.push('', `Reported on Discord: ${postUrl}`);
     return {
-        title: `[${FLAVORS[report.flavor]}] ${report.summary.replace(/\s+/g, ' ').trim().slice(0, 120)}`,
+        title: `[${FLAVORS[report.flavor]}]${report.module ? ` ${report.module}:` : ''} ${report.summary.replace(/\s+/g, ' ').trim().slice(0, 120)}`,
         body: lines.join('\n'),
         labels: ['bug'],
     };
@@ -158,6 +165,31 @@ function githubFailureHint(err, repo) {
     case 422: return 'GitHub refused the issue content.';
     default: return err && err.message ? err.message : 'Unknown error.';
     }
+}
+
+// The first KkthnxUI file in the error, such as Modules/Bags/Core.lua:120.
+const KUI_PATH_RE = /KkthnxUI[\\/]+((?:[^\s:"'\\/\]]+[\\/])*[^\s:"'\\/\]]+\.lua)"?\]?:(\d+)/i;
+
+/**
+ * The KkthnxUI module and file:line a Lua error points at. Empty when the
+ * error never passes through KkthnxUI.
+ */
+function errorOrigin(luaError) {
+    const m = KUI_PATH_RE.exec(stripFences(luaError));
+    if (!m) return { module: '', errorAt: '' };
+    const parts = m[1].split(/[\\/]+/);
+    const top = parts[0].toLowerCase();
+    let module = '';
+    if (top === 'modules') module = parts.length > 2 ? parts[1] : parts[1].replace(/\.lua$/i, '');
+    else if (top === 'libraries' && parts.length > 2) module = `Library ${parts[1]}`;
+    else if (parts.length > 1) module = parts[0];
+    return { module, errorAt: `${parts.join('/')}:${m[2]}` };
+}
+
+/** The grouping fields of a report, worked out from what the member wrote. */
+function enrichReport(report) {
+    const text = [report.summary, report.steps, report.context].filter(Boolean).join('\n');
+    return { gameRefs: findWowheadRefs(text), ...errorOrigin(report.luaError) };
 }
 
 /** Maps a closed GitHub issue to the report status. */
@@ -219,6 +251,9 @@ function buildExtraModal() {
         .setCustomId(ID.extraModal)
         .setTitle('Error and screenshot')
         .addLabelComponents(
+            textLabel('What were you doing?', new TextInputBuilder().setCustomId(FIELD.context)
+                .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(LIMIT.context)
+                .setPlaceholder('A quest, item, NPC or zone. A Wowhead link helps most.')),
             textLabel('Lua error text', new TextInputBuilder().setCustomId(FIELD.lua)
                 .setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(LIMIT.lua)
                 .setPlaceholder('Paste the whole error, including the stack')),
@@ -252,6 +287,9 @@ function buildReportMessage(report) {
             { name: 'What happened', value: report.summary.slice(0, 1024) },
             { name: 'Steps to reproduce', value: (report.steps || 'Not given').slice(0, 1024) },
         );
+    const context = contextLines(report);
+    if (context.length) embed.addFields({ name: 'Game context', value: context.join('\n').slice(0, 1024) });
+    if (report.module) embed.addFields({ name: 'Module', value: `${report.module} (\`${report.errorAt}\`)`.slice(0, 1024), inline: true });
 
     const files = [];
     if (report.luaError) {
@@ -274,12 +312,24 @@ function buildReportMessage(report) {
     return { content, embeds: [embed], files, allowedMentions: { users: [report.reporterId] } };
 }
 
-function buildReviewMessage(report, threadUrl) {
+/** Why another open report looks like the same bug, for the staff draft. */
+function relatedReason(report, other) {
+    if (report.errorAt && other.errorAt === report.errorAt) return 'same error line';
+    const ref = sharedRef(report.gameRefs, other.gameRefs);
+    return ref ? `same ${refLabel(ref)}` : null;
+}
+
+function relatedLine(related) {
+    return `**Possibly the same bug:** ${related.map(r => `#${r.number} <#${r.threadId}> (${r.reason})`).join(', ')}`;
+}
+
+function buildReviewMessage(report, threadUrl, related = []) {
     const issue = buildIssue(report, { postUrl: threadUrl });
+    const head = related.length ? `${relatedLine(related)}\n\n` : '';
     const embed = brandedEmbed({ color: COLORS.hype, footer: footerFor('Bug review') })
         .setTitle(`GitHub draft for bug #${report.number}`)
         .setURL(threadUrl || null)
-        .setDescription(`**${issue.title}**\n\n${issue.body}`.slice(0, 4000));
+        .setDescription(`${head}**${issue.title}**\n\n${issue.body}`.slice(0, 4000));
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(ID.approve + report._id).setLabel('Approve and file on GitHub').setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId(ID.reject + report._id).setLabel('Do not file').setStyle(ButtonStyle.Secondary),
@@ -323,7 +373,9 @@ async function handleMainModal(interaction) {
         new ButtonBuilder().setCustomId(ID.addExtra).setLabel('Add error and screenshot').setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId(ID.submit).setLabel('Submit without them').setStyle(ButtonStyle.Secondary),
     );
-    const similar = await findSimilarReports(interaction.guild.id, f.getTextInputValue(FIELD.summary));
+    const summary = f.getTextInputValue(FIELD.summary);
+    const refs = findWowheadRefs(`${summary}\n${f.getTextInputValue(FIELD.steps)}`);
+    const similar = await findSimilarReports(interaction.guild.id, summary, refs);
     return interaction.reply({
         content: promptWithDuplicates(similar),
         components: [row],
@@ -346,11 +398,16 @@ const DUPLICATE_SHOWN = 3;
  * Needs two shared words covering half of the shorter summary, so "bags" alone
  * never flags every bag report.
  */
-function rankSimilar(summary, reports, limit = DUPLICATE_SHOWN) {
+function rankSimilar(summary, reports, limit = DUPLICATE_SHOWN, refs = []) {
     const words = tokens(summary);
-    if (words.size < 2) return [];
     const scored = [];
     for (const r of reports) {
+        // The same Wowhead quest or item outranks any word overlap.
+        if (sharedRef(refs, r.gameRefs)) {
+            scored.push({ report: r, score: 2 });
+            continue;
+        }
+        if (words.size < 2) continue;
         const theirs = tokens(r.summary);
         if (!theirs.size) continue;
         let shared = 0;
@@ -361,16 +418,39 @@ function rankSimilar(summary, reports, limit = DUPLICATE_SHOWN) {
     return scored.sort((a, b) => b.score - a.score).slice(0, limit).map(s => s.report);
 }
 
-async function findSimilarReports(guildId, summary) {
+async function findSimilarReports(guildId, summary, refs = []) {
     try {
         const open = await BugReport.find(
             { guildId, status: { $in: OPEN_STATUSES }, threadId: { $ne: null } },
-            { number: 1, summary: 1, threadId: 1 },
+            { number: 1, summary: 1, threadId: 1, gameRefs: 1 },
         ).sort({ createdAt: -1 }).limit(DUPLICATE_SCAN).lean();
-        return rankSimilar(summary, open);
+        return rankSimilar(summary, open, DUPLICATE_SHOWN, refs);
     } catch (err) {
         // A failed lookup must never block filing a report.
         logger.warn(`[BUG] Duplicate check failed: ${err.message}`);
+        return [];
+    }
+}
+
+const RELATED_SHOWN = 5;
+
+/**
+ * Open reports that hit the same KkthnxUI error line or name the same quest,
+ * item or NPC. These are stronger signs of one bug than shared words.
+ */
+async function findRelatedReports(report) {
+    const or = [];
+    if (report.errorAt) or.push({ errorAt: report.errorAt });
+    for (const ref of report.gameRefs || []) or.push({ gameRefs: { $elemMatch: { type: ref.type, id: ref.id } } });
+    if (!or.length) return [];
+    try {
+        const found = await BugReport.find(
+            { guildId: report.guildId, _id: { $ne: report._id }, status: { $in: OPEN_STATUSES }, threadId: { $ne: null }, $or: or },
+            { number: 1, threadId: 1, errorAt: 1, gameRefs: 1 },
+        ).sort({ createdAt: -1 }).limit(RELATED_SHOWN).lean();
+        return found.map(r => ({ ...r, reason: relatedReason(report, r) })).filter(r => r.reason);
+    } catch (err) {
+        logger.warn(`[BUG] Related report lookup failed: ${err.message}`);
         return [];
     }
 }
@@ -398,7 +478,9 @@ async function fileReport(interaction, draft) {
     const forum = forumChannel(guild);
     if (!forum) return interaction.editReply({ content: 'Bug reports are not set up yet. Please open a ticket instead.', components: [] });
 
-    const report = new BugReport({ ...draft, guildId: guild.id, reporterId: user.id, number: await nextBugNumber(guild.id) });
+    const report = new BugReport({
+        ...draft, ...enrichReport(draft), guildId: guild.id, reporterId: user.id, number: await nextBugNumber(guild.id),
+    });
     report.status = initialStatus(report);
 
     let thread;
@@ -420,7 +502,8 @@ async function fileReport(interaction, draft) {
     const review = await reviewChannel(guild);
     if (review) {
         try {
-            const msg = await review.send(buildReviewMessage(report, threadUrl));
+            const related = await findRelatedReports(report);
+            const msg = await review.send(buildReviewMessage(report, threadUrl, related));
             report.draftChannelId = review.id;
             report.draftMessageId = msg.id;
             await report.save();
@@ -468,6 +551,7 @@ async function handleExtraModal(interaction) {
     const draft = takeDraft(interaction.user.id);
     if (!draft) return interaction.reply(ephemeral('That form expired. Press Report a bug to start again.'));
     draft.luaError = interaction.fields.getTextInputValue(FIELD.lua).trim().slice(0, LIMIT.lua);
+    draft.context = (interaction.fields.getTextInputValue(FIELD.context) || '').trim().slice(0, LIMIT.context);
     const files = interaction.fields.getUploadedFiles(FIELD.shot);
     const shot = files && files.first();
     if (shot && String(shot.contentType || '').startsWith('image/')) draft.screenshotUrl = shot.url;
@@ -576,7 +660,7 @@ async function noteBugReply(message, env = process.env) {
     if (!current) return false;
     // Only fill what is missing. A later paste never replaces the first error.
     const set = { status: 'new' };
-    if (extras.luaError && !current.luaError) set.luaError = extras.luaError;
+    if (extras.luaError && !current.luaError) Object.assign(set, { luaError: extras.luaError }, errorOrigin(extras.luaError));
     if (extras.screenshotUrl && !current.screenshotUrl) set.screenshotUrl = extras.screenshotUrl;
     const report = await BugReport.findOneAndUpdate(
         { _id: current._id, status: 'needs_info' }, { $set: set }, { returnDocument: 'after' },
@@ -587,7 +671,8 @@ async function noteBugReply(message, env = process.env) {
     if (report.draftChannelId && report.draftMessageId) {
         const threadUrl = `https://discord.com/channels/${report.guildId}/${report.threadId}`;
         const draftChannel = message.guild.channels.cache.get(report.draftChannelId);
-        await draftChannel?.messages?.edit(report.draftMessageId, buildReviewMessage(report, threadUrl))
+        const related = await findRelatedReports(report);
+        await draftChannel?.messages?.edit(report.draftMessageId, buildReviewMessage(report, threadUrl, related))
             .catch(err => logger.warn(`[BUG] Could not refresh the draft for #${report.number}: ${err.message}`));
     }
     logger.info(`[BUG] #${report.number} moved from Needs Info to New after a reply.`);
@@ -701,5 +786,5 @@ module.exports = {
     putDraft, takeDraft, _resetDrafts,
     buildMainModal, buildExtraModal, buildPanelPost, buildReportMessage, buildReviewMessage, imageExtension,
     openWizard, handleBugButton, handleBugModal, handleReview, syncFiledIssues, startIssueSync, postPanel,
-    rankSimilar, promptWithDuplicates, githubFailureHint, extrasFromReply, noteBugReply, handleThreadDelete, START_COOLDOWN_S,
+    rankSimilar, promptWithDuplicates, errorOrigin, enrichReport, contextLines, relatedReason, findRelatedReports, githubFailureHint, extrasFromReply, noteBugReply, handleThreadDelete, START_COOLDOWN_S,
 };

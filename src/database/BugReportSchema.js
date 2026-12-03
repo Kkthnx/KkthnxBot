@@ -21,6 +21,13 @@ const bugReportSchema = new mongoose.Schema({
     steps: { type: String, default: '' },
     luaError: { type: String, default: '' },
     screenshotUrl: { type: String, default: null },
+    // What the player was doing, in their words, and the Wowhead links found
+    // anywhere in the report. Reports on the same quest or item are grouped.
+    context: { type: String, default: '' },
+    gameRefs: { type: [{ _id: false, type: { type: String }, id: Number, url: String }], default: [] },
+    // The KkthnxUI module and file:line the Lua error points at, when it does.
+    module: { type: String, default: '' },
+    errorAt: { type: String, default: '' },
 
     // new: waiting for staff, needs_info: no error text or screenshot,
     // filed: GitHub issue open, fixed/closed: issue closed, rejected: staff said no.
@@ -37,5 +44,7 @@ const bugReportSchema = new mongoose.Schema({
 bugReportSchema.index({ guildId: 1, number: 1 }, { unique: true });
 bugReportSchema.index({ status: 1, issueNumber: 1 });
 bugReportSchema.index({ threadId: 1 });
+bugReportSchema.index({ guildId: 1, errorAt: 1 });
+bugReportSchema.index({ guildId: 1, 'gameRefs.type': 1, 'gameRefs.id': 1 });
 
 module.exports = mongoose.model('BugReport', bugReportSchema);

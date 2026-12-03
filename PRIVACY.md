@@ -14,7 +14,7 @@ Everything below is stored per server. The bot keeps no data that spans servers,
 | Reminders you set (**the text you wrote**, channel, due time) | Delivers `/remind`. Deleted once delivered. | Yes |
 | Giveaway entries | Records that you entered, so the draw is fair. | Yes |
 | Support tickets (number, type, the summary and version you typed, open and close times) | Support history for staff. The conversation itself is saved as a transcript message in a staff channel. | **No**, see below |
-| Bug reports (**the text you wrote**, versions, Lua error, screenshot link, GitHub issue link) | Published to the bug-reports forum and, after staff approve, to a public GitHub issue. | **No**, see below |
+| Bug reports (**the text you wrote**, versions, what you were doing in game, Wowhead links you pasted, Lua error, screenshot link, GitHub issue link) | Published to the bug-reports forum and, after staff approve, to a public GitHub issue. | **No**, see below |
 | Suggestions you post (**the text you wrote**, vote tallies) | Published to the suggestion channel like a message. | **No**, see below |
 | Moderation records (type, reason, moderator, duration) | The server's record of moderation actions. | **No**, see below |
 | Tags you author (**the text you wrote**) | Saved answers for the whole server, used by `/faq` and `/install`. | No, managed by the server |
@@ -32,7 +32,7 @@ Some features copy messages into Discord itself rather than into bot storage. Th
 
 ### GitHub
 
-When staff approve a bug report, the bot creates a public issue on the KkthnxUI GitHub repository. The issue holds the report text, versions, Lua error and a link back to the Discord post. It does not include your Discord name or ID. Removing a GitHub issue is a request for the repository owner.
+When staff approve a bug report, the bot creates a public issue on the KkthnxUI GitHub repository. The issue holds the report text, versions, what you were doing in game, any Wowhead links you pasted, the Lua error and a link back to the Discord post. It does not include your Discord name or ID. Removing a GitHub issue is a request for the repository owner.
 
 ## Data we do not collect
 

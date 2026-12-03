@@ -303,7 +303,7 @@ describe('Needs Info follow-ups', () => {
         expect(await bug.noteBugReply(msg, env)).toBe(true);
         const [filter, update] = BugReport.findOneAndUpdate.mock.calls[0];
         expect(filter).toEqual({ _id: 'r1', status: 'needs_info' });
-        expect(update.$set).toEqual({ status: 'new', luaError: LUA });
+        expect(update.$set).toEqual({ status: 'new', luaError: LUA, module: 'Bags', errorAt: 'Modules/Bags.lua:12' });
         expect(msg.thread.setAppliedTags).toHaveBeenCalledWith(['r', 'n']);
         expect(draftEdit).toHaveBeenCalledWith('d1', expect.objectContaining({ embeds: expect.any(Array) }));
     });
@@ -367,5 +367,74 @@ describe('deleted bug posts', () => {
     test('a post with no open report reports nothing closed', async () => {
         BugReport.updateOne.mockResolvedValueOnce({ modifiedCount: 0 });
         expect(await bug.handleThreadDelete({ id: 't2', parentId: env.BUG_FORUM_CHANNEL_ID }, env)).toBe(false);
+    });
+});
+
+describe('game context and grouping', () => {
+    const QUEST = { type: 'quest', id: 86231, url: 'https://www.wowhead.com/quest=86231' };
+
+    test('the error origin names the module and the file line', () => {
+        expect(bug.errorOrigin('Interface/AddOns/KkthnxUI/Modules/Bags/Core.lua:120: attempt to index a nil value'))
+            .toEqual({ module: 'Bags', errorAt: 'Modules/Bags/Core.lua:120' });
+        expect(bug.errorOrigin('[string "@Interface\\AddOns\\KkthnxUI\\Libraries\\oUF\\ouf.lua"]:55: bad argument #1'))
+            .toEqual({ module: 'Library oUF', errorAt: 'Libraries/oUF/ouf.lua:55' });
+        expect(bug.errorOrigin('KkthnxUI/Core/Functions.lua:9: attempt to call a nil value').module).toBe('Core');
+    });
+
+    test('an error from another addon gives no module', () => {
+        expect(bug.errorOrigin('Interface/AddOns/Questie/Modules/QuestieQuest.lua:3: attempt to index a nil value'))
+            .toEqual({ module: '', errorAt: '' });
+        expect(bug.errorOrigin('')).toEqual({ module: '', errorAt: '' });
+    });
+
+    test('Wowhead links anywhere in the report are collected', () => {
+        const out = bug.enrichReport({ summary: 'Tracker breaks', steps: 'Take https://www.wowhead.com/quest=86231/a-quest', context: '' });
+        expect(out.gameRefs).toEqual([QUEST]);
+    });
+
+    test('the issue and the post show the module and context', () => {
+        const report = { ...REPORT, module: 'Bags', errorAt: 'Modules/Bags/Core.lua:120', context: 'Turning in a quest', gameRefs: [QUEST] };
+        const issue = bug.buildIssue(report);
+        expect(issue.title).toBe('[Retail] Bags: Bags do not open');
+        expect(issue.body).toContain('**Module:** Bags (`Modules/Bags/Core.lua:120`)');
+        expect(issue.body).toContain('### Game context\nTurning in a quest\n[Quest 86231](https://www.wowhead.com/quest=86231)');
+        const names = bug.buildReportMessage(report).embeds[0].toJSON().fields.map(f => f.name);
+        expect(names).toEqual(expect.arrayContaining(['Game context', 'Module']));
+    });
+
+    test('a report without context keeps the old issue layout', () => {
+        const issue = bug.buildIssue(REPORT);
+        expect(issue.title).toBe('[Retail] Bags do not open');
+        expect(issue.body).not.toMatch(/Module|Game context/);
+    });
+
+    test('related reports say why they look the same', () => {
+        const report = { errorAt: 'Modules/Bags/Core.lua:120', gameRefs: [QUEST] };
+        expect(bug.relatedReason(report, { errorAt: 'Modules/Bags/Core.lua:120' })).toBe('same error line');
+        expect(bug.relatedReason(report, { gameRefs: [QUEST] })).toBe('same Quest 86231');
+        expect(bug.relatedReason(report, { errorAt: 'x', gameRefs: [] })).toBeNull();
+    });
+
+    test('the related lookup asks only for open reports and skips the report itself', async () => {
+        const chain = { sort: () => chain, limit: () => chain, lean: async () => [{ number: 4, threadId: 't4', errorAt: 'Modules/Bags/Core.lua:120' }] };
+        BugReport.find.mockReturnValue(chain);
+        const related = await bug.findRelatedReports({ _id: 'r1', guildId: 'g', errorAt: 'Modules/Bags/Core.lua:120', gameRefs: [] });
+        const [query] = BugReport.find.mock.calls[0];
+        expect(query._id).toEqual({ $ne: 'r1' });
+        expect(query.$or).toEqual([{ errorAt: 'Modules/Bags/Core.lua:120' }]);
+        expect(related).toEqual([expect.objectContaining({ number: 4, reason: 'same error line' })]);
+        const desc = bug.buildReviewMessage(REPORT, 'https://x', related).embeds[0].toJSON().description;
+        expect(desc).toMatch(/^\*\*Possibly the same bug:\*\* #4 <#t4> \(same error line\)/);
+    });
+
+    test('a report with nothing to group on skips the lookup', async () => {
+        expect(await bug.findRelatedReports({ _id: 'r1', guildId: 'g', errorAt: '', gameRefs: [] })).toEqual([]);
+        expect(BugReport.find).not.toHaveBeenCalled();
+    });
+
+    test('a shared quest counts as a duplicate even with different words', () => {
+        const others = [{ number: 9, summary: 'Objective text missing', gameRefs: [QUEST] }];
+        expect(bug.rankSimilar('Tracker vanished', others, 3, [QUEST])).toEqual(others);
+        expect(bug.rankSimilar('Tracker vanished', others, 3, [])).toEqual([]);
     });
 });
