@@ -128,6 +128,25 @@ describe('idle sweep', () => {
         jest.useRealTimers();
     });
 
+    test('closes the record of a ticket whose channel is gone, so it stops filling the batch', async () => {
+        Ticket.updateOne.mockResolvedValueOnce({ modifiedCount: 1 });
+        Ticket.find.mockReturnValueOnce(lean([{ _id: 'ghost', number: 9, openerId: 'u1', channelId: 'gone', guildId: 'g' }]))
+            .mockReturnValueOnce(lean([{ _id: 'ghost2', number: 10, openerId: 'u2', channelId: 'gone2', guildId: 'g' }]));
+        await tm.sweepIdleTickets(client({ send: jest.fn() }), {}, NOW);
+        expect(Ticket.updateOne).toHaveBeenCalledWith({ _id: 'ghost', status: 'open' }, expect.objectContaining({ status: 'closed', closeReason: 'Channel missing' }));
+        expect(Ticket.updateOne).toHaveBeenCalledWith({ _id: 'ghost2', status: 'open' }, expect.objectContaining({ status: 'closed' }));
+        expect(Ticket.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    test('leaves records alone while their guild is unavailable', async () => {
+        const c = client({});
+        c.guilds.cache.get('g').available = false;
+        Ticket.find.mockReturnValueOnce(lean([{ _id: 'ghost', number: 9, openerId: 'u1', channelId: 'gone', guildId: 'g' }]))
+            .mockReturnValueOnce(lean([]));
+        await tm.sweepIdleTickets(c, {}, NOW);
+        expect(Ticket.updateOne).not.toHaveBeenCalled();
+    });
+
     test('does nothing when turned off', async () => {
         await tm.sweepIdleTickets(client({}), { TICKET_IDLE_HOURS: '0' }, NOW);
         expect(Ticket.find).not.toHaveBeenCalled();

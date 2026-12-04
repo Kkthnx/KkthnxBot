@@ -551,6 +551,24 @@ function idleQueries(guildIds, idleHours, now = Date.now()) {
     };
 }
 
+/**
+ * Closes the record of a ticket whose channel is gone, usually deleted while
+ * the bot was offline so channelDelete never fired. Left open it matched the
+ * sweep on every tick, and once a batch was full of them no real ticket was
+ * ever warned or closed. An unavailable guild is left alone, since its
+ * channels only look missing during an outage.
+ */
+async function closeIfChannelGone(client, t, now) {
+    const guild = client.guilds.cache.get(t.guildId);
+    if (!guild || guild.available === false) return false;
+    const res = await Ticket.updateOne(
+        { _id: t._id, status: 'open' },
+        { status: 'closed', closeReason: 'Channel missing', closedAt: new Date(now) },
+    );
+    if (res?.modifiedCount) logger.info(`[TICKET] #${t.number} had no channel left, its record is closed.`);
+    return Boolean(res?.modifiedCount);
+}
+
 async function sweepIdleTickets(client, env = process.env, now = Date.now()) {
     const { idleHours } = ticketSettings(env);
     if (!idleHours) return;
@@ -560,7 +578,10 @@ async function sweepIdleTickets(client, env = process.env, now = Date.now()) {
 
     for (const t of await Ticket.find(q.warn).limit(25).lean()) {
         const channel = client.channels.cache.get(t.channelId);
-        if (!channel) continue;
+        if (!channel) {
+            await closeIfChannelGone(client, t, now);
+            continue;
+        }
         try {
             await channel.send({
                 content: `<@${t.openerId}> no one has written here for ${Math.round(idleHours / 24)} days. This ticket closes in 24 hours unless someone replies.`,
@@ -575,7 +596,11 @@ async function sweepIdleTickets(client, env = process.env, now = Date.now()) {
     for (const t of await Ticket.find(q.close).limit(10).lean()) {
         const channel = client.channels.cache.get(t.channelId);
         const guild = client.guilds.cache.get(t.guildId);
-        if (!channel || !guild) continue;
+        if (!guild) continue;
+        if (!channel) {
+            await closeIfChannelGone(client, t, now);
+            continue;
+        }
         const reason = `No reply for ${Math.round(idleHours / 24)} days after the idle warning period`;
         const claimed = await claimForClose(t._id, client.user.id, reason);
         if (!claimed) continue;

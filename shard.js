@@ -37,10 +37,16 @@ manager.on('shardCreate', shard => {
     shard.on('death', proc => console.error(`[SHARD] Shard ${shard.id} died (exit ${proc?.exitCode ?? '?'}), respawning`));
 });
 
-// On host stop, exit, which tears the shards down.
+// On host stop, pass the stop on to each shard before exiting. A forked shard
+// does not die with this process, so exiting alone could leave it logged in
+// and skip its own shutdown (gateway close, database close). kill() also
+// drops the respawn listener, so the shard is not started again.
 for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {
         console.log(`[SHARD] ${signal} received, shutting down`);
+        for (const shard of manager.shards.values()) {
+            try { shard.kill(); } catch (err) { console.error(`[SHARD] Could not stop shard ${shard.id}: ${err.message}`); }
+        }
         process.exit(0);
     });
 }

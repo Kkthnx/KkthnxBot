@@ -35,8 +35,10 @@ const client = new Client({
         GatewayIntentBits.GuildModeration,
     ],
     // Partials let reaction events fire for messages that aren't cached
-    // (e.g. older messages), which the starboard relies on.
-    partials: [Partials.Message, Partials.Channel, Partials.Reaction],
+    // (e.g. older messages), which the starboard relies on. GuildMember lets
+    // guildMemberRemove fire for members the bot has not seen since it booted,
+    // so a leaver's open ticket still closes after a restart.
+    partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.GuildMember],
     // Bound the largest caches so long uptimes can't grow unbounded (OOM guard).
     makeCache: Options.cacheWithLimits({
         ...Options.DefaultMakeCacheSettings,
