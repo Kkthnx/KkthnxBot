@@ -203,7 +203,16 @@ async function handleLuaErrorMessage(message, env = process.env) {
         return false;
     }
 
-    const thread = await anchor.startThread({ name: threadName(parsed), reason: `Lua error from ${message.author.tag}` });
+    let thread;
+    try {
+        thread = await anchor.startThread({ name: threadName(parsed), reason: `Lua error from ${message.author.tag}` });
+    } catch (err) {
+        // The paste stays, so the preview would only repeat it. Without this
+        // every long paste left a stray preview while threads were not allowed.
+        logger.warn(`[LUA] Could not open a thread in #${message.channel.name}, leaving the paste in place: ${err.message}`);
+        await anchor.delete().catch(() => {});
+        return false;
+    }
     await postAll(thread, body);
 
     markMoved(message.id);

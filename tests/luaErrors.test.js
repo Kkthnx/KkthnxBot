@@ -147,6 +147,15 @@ describe('handleLuaErrorMessage', () => {
         expect(thread.send).toHaveBeenCalled();
     });
 
+    test('a thread that cannot be opened takes its preview away and leaves the paste', async () => {
+        const { message, anchor } = fakeMessage(STACK);
+        anchor.startThread.mockRejectedValue(new Error('Missing Permissions'));
+        anchor.delete = jest.fn(async () => {});
+        expect(await lua.handleLuaErrorMessage(message, ENV)).toBe(false);
+        expect(anchor.delete).toHaveBeenCalled();
+        expect(message.delete).not.toHaveBeenCalled();
+    });
+
     test('a short error with no known fix is left alone', async () => {
         const { message } = fakeMessage(BUGSACK);
         expect(await lua.handleLuaErrorMessage(message, ENV)).toBe(false);

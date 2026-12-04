@@ -20,23 +20,53 @@ const UNIT_MS = {
     h: 60 * 60 * 1000,
     d: 24 * 60 * 60 * 1000,
     w: 7 * 24 * 60 * 60 * 1000,
+    // /ban offers "max 1y", which used to be refused as unreadable.
+    y: 365 * 24 * 60 * 60 * 1000,
 };
 
+// Unit words a moderator or member might type, mapped to UNIT_MS keys.
+const UNIT_ALIASES = {
+    s: 's', sec: 's', secs: 's', second: 's', seconds: 's',
+    m: 'm', min: 'm', mins: 'm', minute: 'm', minutes: 'm',
+    h: 'h', hr: 'h', hrs: 'h', hour: 'h', hours: 'h',
+    d: 'd', day: 'd', days: 'd',
+    w: 'w', wk: 'w', wks: 'w', week: 'w', weeks: 'w',
+    y: 'y', yr: 'y', yrs: 'y', year: 'y', years: 'y',
+};
+const SEPARATOR_RE = /(?:\s|,|and\b)*/y;
+const PART_RE = /(\d+(?:\.\d+)?)\s*([a-z]+)/y;
+
 /**
- * Parse a compact duration like "10m", "1h30m", "2d", "45s".
+ * Parse a duration like "10m", "1h30m", "2 days", "1.5h" or "1h and 30m".
+ *
+ * The whole input has to read as amounts with known units. Picking matches out
+ * of the text used to turn "1.5h" into 5 hours and "1 month" into 1 minute,
+ * which for /ban meant a one-minute temp-ban. Anything it cannot read fully is
+ * refused, so the member is asked again instead of getting a wrong guess.
  * @returns {number|null} milliseconds, or null if unparseable/zero.
  */
 function parseDuration(input) {
     if (typeof input !== 'string') return null;
-    const matches = input.toLowerCase().match(/(\d+)\s*([smhdw])/g);
-    if (!matches) return null;
-
+    const text = input.toLowerCase().trim();
     let total = 0;
-    for (const part of matches) {
-        const [, amount, unit] = part.match(/(\d+)\s*([smhdw])/);
-        total += parseInt(amount, 10) * UNIT_MS[unit];
+    let parts = 0;
+    let pos = 0;
+    while (pos < text.length) {
+        SEPARATOR_RE.lastIndex = pos;
+        SEPARATOR_RE.exec(text);
+        pos = SEPARATOR_RE.lastIndex;
+        if (pos >= text.length) break;
+
+        PART_RE.lastIndex = pos;
+        const match = PART_RE.exec(text);
+        const unit = match && UNIT_ALIASES[match[2]];
+        if (!unit) return null;
+        total += Number(match[1]) * UNIT_MS[unit];
+        parts += 1;
+        pos = PART_RE.lastIndex;
     }
-    return total > 0 && total <= MAX_PARSE_MS ? total : null;
+    total = Math.round(total);
+    return parts && total > 0 && total <= MAX_PARSE_MS ? total : null;
 }
 
 /**

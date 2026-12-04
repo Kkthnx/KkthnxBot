@@ -25,6 +25,23 @@ describe('parseDuration', () => {
         expect(parseDuration(null)).toBeNull();
         expect(parseDuration('0m')).toBeNull();
     });
+
+    test('reads unit words, decimals and separators', () => {
+        expect(parseDuration('10 minutes')).toBe(10 * 60 * 1000);
+        expect(parseDuration('2 days')).toBe(2 * 24 * 60 * 60 * 1000);
+        expect(parseDuration('1.5h')).toBe(90 * 60 * 1000);
+        expect(parseDuration('1h and 30m')).toBe(90 * 60 * 1000);
+        expect(parseDuration('2 hours, 15 mins')).toBe(135 * 60 * 1000);
+        expect(parseDuration('1y')).toBe(365 * 24 * 60 * 60 * 1000);
+    });
+
+    test('refuses what it cannot read fully instead of guessing', () => {
+        // These used to come out as 1 minute and 5 hours.
+        expect(parseDuration('1 month')).toBeNull();
+        expect(parseDuration('1mo')).toBeNull();
+        expect(parseDuration('1h foo')).toBeNull();
+        expect(parseDuration('10')).toBeNull();
+    });
 });
 
 describe('clampTimeout', () => {

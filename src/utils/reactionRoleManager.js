@@ -17,14 +17,29 @@ const logger = require('./logger');
 // menus are created.
 const menuMessageIds = new Set();
 
+// The cache loads once, at startup. A database that was not reachable then
+// left it empty, and every menu ignored reactions until the next restart, so a
+// failed load keeps retrying until one succeeds.
+const LOAD_RETRY_MS = 60 * 1000;
+let retryTimer = null;
+
 async function loadMenuCache() {
     try {
         const docs = await ReactionRole.find({}, { messageId: 1 }).lean();
         menuMessageIds.clear();
         for (const d of docs) menuMessageIds.add(d.messageId);
         logger.info(`[REACTIONROLE] Cached ${menuMessageIds.size} menu message(s).`);
+        return true;
     } catch (err) {
-        logger.error('[REACTIONROLE] Failed to load menu cache:', err);
+        logger.error(`[REACTIONROLE] Failed to load menu cache, retrying in ${LOAD_RETRY_MS / 1000}s:`, err);
+        if (!retryTimer) {
+            retryTimer = setTimeout(() => {
+                retryTimer = null;
+                loadMenuCache();
+            }, LOAD_RETRY_MS);
+            retryTimer.unref?.();
+        }
+        return false;
     }
 }
 
