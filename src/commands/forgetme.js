@@ -21,12 +21,14 @@ module.exports = {
         const sub = interaction.options.getSubcommand();
 
         if (sub === 'export') {
+            // Eight collections are read for the export, which can outlast the
+            // 3 second reply window on a slow database.
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
             const data = await exportUserData(interaction.guild.id, interaction.user.id);
             const file = new AttachmentBuilder(Buffer.from(JSON.stringify(data, null, 2), 'utf8'), { name: `${BRAND.bot.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-data.json` });
-            return interaction.reply({
+            return interaction.editReply({
                 content: `📄 Here's everything ${BRAND.bot} stores about you in this server.`,
                 files: [file],
-                flags: MessageFlags.Ephemeral,
             });
         }
 

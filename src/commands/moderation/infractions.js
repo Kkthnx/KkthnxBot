@@ -41,6 +41,8 @@ module.exports = {
             if (!interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
                 return interaction.reply({ content: 'You need the **Manage Server** permission to clear infractions.', flags: MessageFlags.Ephemeral });
             }
+            // The delete and the mod-log post can outlast the 3 second reply window.
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
             const { deletedCount } = await Infraction.deleteMany({ guildId: interaction.guild.id, userId: targetUser.id });
             // Wiping a record is the one moderation action that erases evidence,
             // so it leaves a trace in the mod-log.
@@ -53,7 +55,7 @@ module.exports = {
                     { name: 'Records removed', value: `${deletedCount}`, inline: true },
                 ],
             });
-            return interaction.reply({ content: `🧹 Cleared **${deletedCount}** infraction(s) for <@${targetUser.id}>.`, flags: MessageFlags.Ephemeral });
+            return interaction.editReply({ content: `🧹 Cleared **${deletedCount}** infraction(s) for <@${targetUser.id}>.` });
         }
 
         // view

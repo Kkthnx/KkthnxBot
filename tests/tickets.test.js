@@ -200,6 +200,24 @@ describe('opening', () => {
         expect(i.showModal).toHaveBeenCalled();
     });
 
+    test('a slow database still opens the form inside the reply window', async () => {
+        jest.useFakeTimers();
+        Ticket.findOne.mockReturnValue({ lean: () => new Promise(() => {}) });
+        const i = {
+            customId: 'ticket:open:bug',
+            user: { id: 'u1' },
+            guild: { id: 'g', channels: { cache: new Map() } },
+            reply: jest.fn(async () => {}),
+            showModal: jest.fn(async () => {}),
+        };
+        const pending = tm.handleTicketButton(i);
+        await jest.advanceTimersByTimeAsync(tm.OPEN_CHECK_BUDGET_MS);
+        await pending;
+        expect(i.showModal).toHaveBeenCalled();
+        expect(i.reply).not.toHaveBeenCalled();
+        jest.useRealTimers();
+    });
+
     test('an unknown ticket type does nothing', async () => {
         const i = { customId: 'ticket:open:nope', reply: jest.fn(async () => {}), showModal: jest.fn() };
         await tm.handleTicketButton(i);

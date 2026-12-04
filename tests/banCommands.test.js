@@ -24,6 +24,7 @@ const mod = require('../src/utils/moderationManager');
 const { scheduleTempBan, clearTempBan } = require('../src/utils/tempBanManager');
 const ban = require('../src/commands/moderation/ban');
 const massban = require('../src/commands/moderation/massban');
+const unban = require('../src/commands/moderation/unban');
 
 const TARGET = '123456789012345678';
 const OTHER = '223456789012345678';
@@ -114,6 +115,38 @@ describe('/ban', () => {
         expect(scheduleTempBan).not.toHaveBeenCalled();
         expect(clearTempBan).not.toHaveBeenCalled();
         expect(mod.tryRecordInfraction).not.toHaveBeenCalled();
+    });
+});
+
+describe('/unban', () => {
+    function unbanInteraction(banned) {
+        const i = makeInteraction({ user_id: TARGET });
+        i.guild.bans = { fetch: jest.fn(banned ? async () => ({ user: { id: TARGET, tag: 'target#0001' } }) : async () => { throw new Error('Unknown Ban'); }) };
+        i.guild.members.unban = jest.fn().mockResolvedValue();
+        return i;
+    }
+
+    test('acknowledges before the ban lookup and the unban', async () => {
+        const i = unbanInteraction(true);
+        await unban.execute(i);
+        expect(i.deferReply.mock.invocationCallOrder[0]).toBeLessThan(i.guild.bans.fetch.mock.invocationCallOrder[0]);
+        expect(i.reply).not.toHaveBeenCalled();
+        expect(i.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('Unbanned') });
+        expect(clearTempBan).toHaveBeenCalledWith('g1', TARGET);
+    });
+
+    test('says so when the user is not banned', async () => {
+        const i = unbanInteraction(false);
+        await unban.execute(i);
+        expect(i.guild.members.unban).not.toHaveBeenCalled();
+        expect(i.editReply).toHaveBeenCalledWith({ content: 'That user is not banned here.' });
+    });
+
+    test('a bad id is refused at once, without deferring', async () => {
+        const i = makeInteraction({ user_id: 'nope' });
+        await unban.execute(i);
+        expect(i.deferReply).not.toHaveBeenCalled();
+        expect(i.reply.mock.calls[0][0].content).toContain('not a valid user ID');
     });
 });
 

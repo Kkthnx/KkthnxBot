@@ -27,17 +27,23 @@ module.exports = {
             return interaction.reply({ content: 'That is not a valid user ID. Right click the user in the ban list and copy their ID.', flags: MessageFlags.Ephemeral });
         }
 
+        // The ban lookup, the unban, the timer and the history write are each a
+        // round trip. Answering after all of them could miss the 3 second reply
+        // window, and the moderator saw "This interaction failed" for an unban
+        // that had gone through.
+        await interaction.deferReply();
+
         // Confirm they are actually banned so we can give a clear answer instead
         // of a raw API error.
         const ban = await interaction.guild.bans.fetch(userId).catch(() => null);
         if (!ban) {
-            return interaction.reply({ content: 'That user is not banned here.', flags: MessageFlags.Ephemeral });
+            return interaction.editReply({ content: 'That user is not banned here.' });
         }
 
         try {
             await interaction.guild.members.unban(userId, `${interaction.user.tag}: ${reason}`);
         } catch (err) {
-            return interaction.reply({ content: `Failed to unban that user: ${err.message}`, flags: MessageFlags.Ephemeral });
+            return interaction.editReply({ content: `Failed to unban that user: ${err.message}` });
         }
 
         // Drop any pending temp-ban so the scheduler does not try to lift a ban
@@ -52,6 +58,6 @@ module.exports = {
             reason,
         });
 
-        return interaction.reply({ content: `♻️ Unbanned **${ban.user.tag}**, ${recorded ? reason : RECORD_FAILED_NOTE}` });
+        return interaction.editReply({ content: `♻️ Unbanned **${ban.user.tag}**, ${recorded ? reason : RECORD_FAILED_NOTE}` });
     },
 };

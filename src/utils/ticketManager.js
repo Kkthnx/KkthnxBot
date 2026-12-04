@@ -224,11 +224,29 @@ async function findLiveOpenTicket(guild, openerId) {
     return null;
 }
 
+// A form has to be the first answer, within Discord's 3 seconds, and a slow
+// database used to spend all of that on the open-ticket lookup. Past this
+// budget the form opens anyway: the submit checks again before creating
+// anything, so the early check only saves the member filling the form in.
+const OPEN_CHECK_BUDGET_MS = 1500;
+const TIMED_OUT = Symbol('timed out');
+
+/** The promise's result, or TIMED_OUT if it takes longer than `ms`. */
+function withinBudget(promise, ms) {
+    let timer;
+    const timeout = new Promise(resolve => { timer = setTimeout(resolve, ms, TIMED_OUT); });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function handleOpenButton(interaction) {
     const type = interaction.customId.slice(ID.open.length);
     if (!TYPES[type]) return interaction.reply(ephemeral('That ticket type does not exist.'));
-    const existing = await findLiveOpenTicket(interaction.guild, interaction.user.id);
-    if (existing) return interaction.reply(ephemeral(`You already have an open ticket: <#${existing.channelId}>`));
+    const existing = await withinBudget(findLiveOpenTicket(interaction.guild, interaction.user.id), OPEN_CHECK_BUDGET_MS);
+    if (existing === TIMED_OUT) {
+        logger.warn(`[TICKET] Open-ticket check for ${interaction.user.id} took over ${OPEN_CHECK_BUDGET_MS}ms, opening the form anyway.`);
+    } else if (existing) {
+        return interaction.reply(ephemeral(`You already have an open ticket: <#${existing.channelId}>`));
+    }
     return interaction.showModal(buildModal(type));
 }
 
@@ -659,7 +677,7 @@ async function handleChannelDelete(channel) {
 }
 
 module.exports = {
-    TYPES, ID, OPEN_COOLDOWN_S,
+    TYPES, ID, OPEN_COOLDOWN_S, OPEN_CHECK_BUDGET_MS,
     ticketSettings, channelNameFor, looksLikeTicket, isStaff, buildOverwrites, formatTranscript, sendTranscriptToOpener, setTicketGuest,
     buildPanel, buildModal, buildOpening,
     handleTicketButton, handleModalSubmit, closeTicket, handleChannelDelete, closeTicketForLeaver,
