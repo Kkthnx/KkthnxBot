@@ -7,6 +7,9 @@
 
 const { createLogger, format, transports } = require('winston');
 
+// The key winston keeps extra log arguments under (triple-beam's SPLAT).
+const SPLAT = Symbol.for('splat');
+
 // Pull the shard id (set by discord.js ShardingManager) so distributed logs
 // can be traced back to the process that produced them.
 const shardId = process.env.SHARDS ?? process.env.SHARD_ID ?? '0';
@@ -36,12 +39,46 @@ const redactSecrets = format((info) => {
     return info;
 });
 
+// Winston keeps only an object second argument. A string one, as in
+// logger.warn('Lookup failed:', err.message), was dropped without a trace, and
+// an Error after a string was lost the same way. This folds them into the
+// message so every call style prints what it was given.
+const joinExtras = format((info) => {
+    const extras = info[SPLAT];
+    if (!Array.isArray(extras) || extras.length === 0) return info;
+    // Winston already merged a leading object (an Error included) into info.
+    const first = extras[0];
+    const start = first !== null && typeof first === 'object' ? 1 : 0;
+    for (const extra of extras.slice(start)) {
+        if (extra instanceof Error) {
+            info.message = `${info.message} ${extra.message}`;
+            if (!info.stack) info.stack = extra.stack;
+        } else if (extra === null || typeof extra !== 'object') {
+            info.message = `${info.message} ${String(extra)}`;
+        }
+    }
+    return info;
+});
+
+/**
+ * One readable block for a log entry. The stack used to replace the message,
+ * so the label a call gave ("[TICKET] Transcript for #4 failed:") vanished
+ * whenever an Error came with it. The stack stays for its error type and frames.
+ */
+function renderEntry({ message, stack }) {
+    const text = String(message ?? '');
+    if (!stack) return text;
+    const head = String(stack).split('\n    at ')[0];
+    return head.includes(text) ? String(stack) : `${text}\n${stack}`;
+}
+
 const isProduction = process.env.NODE_ENV === 'production';
 
 const logger = createLogger({
     level: process.env.LOG_LEVEL || 'info',
     defaultMeta: { shard: shardId },
     format: format.combine(
+        joinExtras(),
         redactSecrets(),
         format.timestamp(),
         format.errors({ stack: true }),
@@ -49,9 +86,10 @@ const logger = createLogger({
         isProduction
             ? format.json()
             : format.printf(({ level, message, timestamp, stack, shard }) =>
-                `${timestamp} [shard:${shard}] ${level}: ${stack || message}`)
+                `${timestamp} [shard:${shard}] ${level}: ${renderEntry({ message, stack })}`)
     ),
     transports: [new transports.Console()],
 });
 
 module.exports = logger;
+module.exports.renderEntry = renderEntry;

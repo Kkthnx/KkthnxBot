@@ -8,6 +8,7 @@
 const TransportStream = require('winston-transport');
 const { EmbedBuilder } = require('discord.js');
 const logger = require('./logger');
+const { renderEntry } = logger;
 
 // A winston transport that forwards error-level logs to a Discord channel, so
 // problems surface where you'll see them instead of only in the console.
@@ -37,7 +38,8 @@ class DiscordErrorTransport extends TransportStream {
                 this.suppressed = 0;
                 const channel = this.client.channels.cache.get(this.channelId);
                 if (channel) {
-                    const body = String(info.stack || info.message || 'Unknown error').slice(0, 1800);
+                    // A fence inside the text would end the code block early.
+                    const body = (renderEntry(info) || 'Unknown error').replace(/```/g, "'''").slice(0, 1800);
                     const embed = new EmbedBuilder()
                         .setColor(0xff6b6b)
                         .setTitle('⚠️ Bot Error')

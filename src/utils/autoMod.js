@@ -210,12 +210,18 @@ async function blockLink(message, guildConfig, { notice, reason }) {
 }
 
 /**
- * Anti-spam and anti-raid checks. Returns true when the message was actioned,
- * so the caller skips further processing.
- *
- * @param {import('discord.js').Message} message
- * @param {object} guildConfig
+ * How much one message counts toward the flood limit. Attachments, stickers
+ * and custom emoji add weight, since five messages carrying ten images apiece
+ * is a raid, not chat. One message is capped at half the limit: uncapped, a
+ * single post with three screenshots of a Lua error weighed 7 against a limit
+ * of 5 and timed its author out on its own.
  */
+function messageWeight(message, maxMessages) {
+    const customEmoji = (String(message.content || '').match(/<a?:\w+:\d+>/g) || []).length;
+    const raw = 1 + ((message.attachments?.size || 0) + (message.stickers?.size || 0)) * 2 + customEmoji;
+    return Math.min(raw, Math.max(1, Math.floor(maxMessages / 2)));
+}
+
 /** Members who can manage messages are trusted and skip anti-spam. */
 function isSpamExempt(message) {
     return Boolean(message.member?.permissions.has(PermissionFlagsBits.ManageMessages));
@@ -248,6 +254,13 @@ async function checkEditedLinks(message, guildConfig) {
     return runLinkChecks(message, guildConfig);
 }
 
+/**
+ * Anti-spam and anti-raid checks. Returns true when the message was actioned,
+ * so the caller skips further processing.
+ *
+ * @param {import('discord.js').Message} message
+ * @param {object} guildConfig
+ */
 async function runAntiSpam(message, guildConfig) {
     if (isSpamExempt(message)) return false;
 
@@ -264,11 +277,9 @@ async function runAntiSpam(message, guildConfig) {
         return true;
     }
 
-    // 3. Rapid-fire message flooding. Attachments, stickers and custom emoji add
-    // weight: five messages carrying ten images apiece is a raid, not chat.
-    const customEmoji = (message.content.match(/<a?:\w+:\d+>/g) || []).length;
-    const weight = 1 + (message.attachments.size + message.stickers.size) * 2 + customEmoji;
-    if (recordAndCheckRate(key, Date.now(), AS.maxMessages ?? 5, (AS.windowSeconds ?? 5) * 1000, weight)) {
+    // 3. Rapid-fire message flooding. Heavy messages count for more.
+    const maxMessages = AS.maxMessages ?? 5;
+    if (recordAndCheckRate(key, Date.now(), maxMessages, (AS.windowSeconds ?? 5) * 1000, messageWeight(message, maxMessages))) {
         resetRate(key);
         await message.delete().catch(() => {});
         await applyAutoTimeout(message, 'message flooding', timeoutMs, { announce: true });
@@ -295,4 +306,5 @@ module.exports = {
     runAntiSpam,
     checkEditedLinks,
     postTempNotice,
+    messageWeight,
 };

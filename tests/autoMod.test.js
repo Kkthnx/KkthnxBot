@@ -14,7 +14,7 @@ jest.mock('../src/utils/moderationManager', () => ({
 }));
 
 const { tryRecordInfraction, checkStrikeEscalation } = require('../src/utils/moderationManager');
-const { evaluateContentFilter, enforceContentFilter, runAntiSpam, checkEditedLinks } = require('../src/utils/autoMod');
+const { evaluateContentFilter, enforceContentFilter, runAntiSpam, checkEditedLinks, messageWeight } = require('../src/utils/autoMod');
 const { _clearAll: clearAntiSpam } = require('../src/utils/antiSpam');
 
 let nextId = 1;
@@ -221,6 +221,33 @@ describe('runAntiSpam', () => {
         expect(channelB.messages.delete).toHaveBeenCalledWith(second.id);
         expect(channelA.messages.delete).toHaveBeenCalledWith(third.id);
         expect(tryRecordInfraction).toHaveBeenCalledWith(expect.objectContaining({ reason: 'Auto-mod: duplicate message spam' }));
+    });
+
+    test('one message with several screenshots is not flooding', async () => {
+        const shots = new Map([['a', {}], ['b', {}], ['c', {}]]);
+        const msg = makeMessage({ content: 'here is my error', attachments: shots });
+        expect(await runAntiSpam(msg, {})).toBe(false);
+        expect(msg.delete).not.toHaveBeenCalled();
+        expect(msg.member.timeout).not.toHaveBeenCalled();
+    });
+
+    test('heavy messages still add up to a flood', async () => {
+        const images = () => new Map(Array.from({ length: 10 }, (_, i) => [`i${i}`, {}]));
+        const results = [];
+        for (let i = 0; i < 3; i += 1) {
+            results.push(await runAntiSpam(makeMessage({ content: `raid ${i} post`, attachments: images() }), {}));
+        }
+        expect(results).toEqual([false, false, true]);
+    });
+
+    test('message weight is capped at half the limit', () => {
+        const plain = makeMessage();
+        const heavy = makeMessage({ attachments: new Map([['a', {}], ['b', {}], ['c', {}]]) });
+        const emoji = makeMessage({ content: '<:a:1> <:b:2> <a:c:3> <:d:4> <:e:5> <:f:6>' });
+        expect(messageWeight(plain, 5)).toBe(1);
+        expect(messageWeight(heavy, 5)).toBe(2);
+        expect(messageWeight(emoji, 5)).toBe(2);
+        expect(messageWeight(heavy, 1)).toBe(1);
     });
 
     test('normal chat passes untouched', async () => {

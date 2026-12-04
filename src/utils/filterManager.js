@@ -76,14 +76,16 @@ function normalizeForFilter(content) {
 }
 
 function checkRaw(content) {
+    // Slurs first. A message carrying a slur and a politician's name used to
+    // stop at the politics check, so it got the quiet notice and its
+    // infraction was recorded under the milder category.
+    if (racistRegex.test(content)) {
+        return 'Racism/Slurs';
+    }
+
     // Check Politics
     if (politicalRegex.test(content)) {
         return 'American Politics';
-    }
-
-    // Check Racism
-    if (racistRegex.test(content)) {
-        return 'Racism/Slurs';
     }
 
     // Check Anal Spam

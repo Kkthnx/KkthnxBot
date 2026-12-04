@@ -25,6 +25,10 @@ describe('checkMessage', () => {
         expect(checkMessage('you are a retard')).toBe('Racism/Slurs');
     });
 
+    test('a slur next to a political word is still a slur', () => {
+        expect(checkMessage('the democrat is a retard')).toBe('Racism/Slurs');
+    });
+
     test('flags the anal spammer pattern', () => {
         expect(checkMessage('anal')).toBe('"Anal" Spammer');
     });
