@@ -245,7 +245,7 @@ describe('GitHub close sync', () => {
         BugReport.findOneAndUpdate.mockReturnValue({ lean: async () => filed });
         const thread = { archived: true, setArchived: jest.fn(async () => {}), setAppliedTags: jest.fn(async () => {}), send: jest.fn(async () => {}), parent: { availableTags: [{ id: 'f', name: 'Fixed' }] } };
         await bug.syncFiledIssues(client(thread));
-        expect(BugReport.findOneAndUpdate).toHaveBeenCalledWith({ _id: 'r1', status: 'filed' }, { status: 'fixed' });
+        expect(BugReport.findOneAndUpdate).toHaveBeenCalledWith({ _id: 'r1', status: 'filed' }, { status: 'fixed', fixedAt: expect.any(Date) });
         expect(thread.setArchived).toHaveBeenCalledWith(false);
         expect(thread.setAppliedTags).toHaveBeenCalledWith(['f']);
         expect(thread.send.mock.calls[0][0].content).toMatch(/<@u1> this bug is fixed/);

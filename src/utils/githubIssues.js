@@ -36,10 +36,10 @@ async function createIssue(repo, { title, body, labels = [] }) {
     return { number: issue.number, url: issue.html_url };
 }
 
-/** @returns {Promise<{ state: string, stateReason: string | null }>} */
+/** @returns {Promise<{ state: string, stateReason: string | null, closedAt: Date | null }>} */
 async function getIssueState(repo, number) {
     const issue = await request(`/repos/${repo}/issues/${Number(number)}`);
-    return { state: issue.state, stateReason: issue.state_reason || null };
+    return { state: issue.state, stateReason: issue.state_reason || null, closedAt: issue.closed_at ? new Date(issue.closed_at) : null };
 }
 
 /** Whether the token can see a repository and whether it takes issues. */

@@ -43,6 +43,10 @@ const bugReportSchema = new mongoose.Schema({
     reviewedById: { type: String, default: null },
     issueNumber: { type: Number, default: null },
     issueUrl: { type: String, default: null },
+    // When the issue was closed as done, and the first full release after that.
+    // Reports fixed before these existed have neither and get no notice.
+    fixedAt: { type: Date, default: null },
+    shippedIn: { type: String, default: null },
 }, { timestamps: true });
 
 bugReportSchema.index({ guildId: 1, number: 1 }, { unique: true });

@@ -317,6 +317,48 @@ describe('findings from review', () => {
     });
 });
 
+describe('after the fix', () => {
+    const FIXED = { ...REPORT, status: 'fixed', fixedAt: new Date('2026-12-20T00:00:00Z'), shippedIn: null };
+    const run = async publishedAt => {
+        const { getLatestRelease } = require('../src/utils/githubReleases');
+        getLatestRelease.mockResolvedValueOnce({ tag: '1.1.25', url: 'https://x/1.1.25', publishedAt: new Date(publishedAt) });
+        findReturns([FIXED]);
+        BugReport.findOneAndUpdate.mockReturnValue(query(FIXED));
+        const send = jest.fn(async () => {});
+        const guild = { id: 'g', channels: { fetch: async () => ({ archived: false, parent: null, send }) } };
+        await bug.announceShippedFixes({ guilds: { cache: new Map([['g', guild]]) } });
+        expect(getLatestRelease).toHaveBeenCalledWith(FOREVER);
+        return send;
+    };
+
+    test('the reporter hears when the release with the fix is out', async () => {
+        const send = await run('2026-12-21T00:00:00Z');
+        expect(BugReport.findOneAndUpdate).toHaveBeenCalledWith({ _id: 'r1', shippedIn: null }, { shippedIn: '1.1.25' });
+        expect(send.mock.calls[0][0].content).toMatch(/KkthnxUI Forever 1\.1\.25\*\* is out/);
+    });
+
+    test('a release from before the fix says nothing', async () => {
+        expect(await run('2026-12-19T00:00:00Z')).not.toHaveBeenCalled();
+        expect(BugReport.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    test('someone reporting it again sees that it is fixed', async () => {
+        const luaError = 'Interface/AddOns/KkthnxUI/Modules/Bags/Bank.lua:88: attempt to index a nil value';
+        findReturns([{ number: 4, threadId: '44', summary: 'other words', status: 'fixed', shippedIn: '1.1.24', errorAt: 'Modules/Bags/Bank.lua:88' }]);
+        const { content } = await bug.draftPrompt('g', { ...REPORT, summary: 'totally different', luaError });
+        expect(content).toContain('Bug #4, <#44> (fixed in 1.1.24, update to get it)');
+    });
+
+    test('the overview splits games and fits an embed', async () => {
+        findReturns(Array.from({ length: 500 }, (_, n) => ({
+            number: n, flavor: n % 2 ? 'forever' : 'retail', status: 'new', module: n % 3 ? 'Bags' : 'Chat', threadId: USER, createdAt: new Date(),
+        })));
+        const json = (await bug.buildOverview('g')).toJSON();
+        expect(json.fields.map(f => f.name)).toEqual(['Retail, 250 open', 'Forever, 250 open', 'Waiting for review longest']);
+        expect(json.fields[0].value).toMatch(/Most errors: Bags \d+, Chat \d+/);
+    });
+});
+
 describe('/bug check', () => {
     test('names what is missing for each game', async () => {
         const { guild } = fakeGuild();
