@@ -22,6 +22,8 @@ const giveawaySchema = new mongoose.Schema({
     entries: { type: [String], default: [] },
     ended: { type: Boolean, default: false },
     winners: { type: [String], default: [] },
+    // Ended by staff without a draw, so it never has winners or a reroll.
+    cancelled: { type: Boolean, default: false },
     // When the winners were pinged. Null on an ended giveaway means they still
     // have to be. Giveaways from before this field lack it and are left alone.
     announcedAt: { type: Date, default: null },

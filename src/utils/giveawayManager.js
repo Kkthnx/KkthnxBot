@@ -19,9 +19,13 @@ const ENTER_ID = 'giveaway:enter';
 const ANNOUNCE_RETRY_MS = 24 * 60 * 60 * 1000;
 // Unknown Channel, Missing Access, Missing Permissions: sending again will not help.
 const UNSENDABLE_CODES = new Set([10003, 50001, 50013]);
-// Winners who were pinged but whose record of it failed to save, so the retry
-// only saves the record.
+// Giveaways announced since the bot started. The timer may have read one as
+// unannounced just before /giveaway end finished with it, and the record of an
+// announcement can fail to save, so this is what stops a second ping. It costs
+// one short id per giveaway.
 const announcedIds = new Set();
+// Announcements being sent right now, for the same reason.
+const announcing = new Set();
 
 /**
  * Pick up to `count` unique random winners from a pool of user IDs.
@@ -85,6 +89,11 @@ async function drawRerollWinners(guild, entries, previousWinners, count, rng = M
 
 function buildGiveawayEmbed(g) {
     const unix = Math.floor(new Date(g.endsAt).getTime() / 1000);
+    if (g.cancelled) {
+        return brandedEmbed({ color: COLORS.danger, footer: footerFor('Giveaway cancelled') })
+            .setTitle(`🎉 ${g.prize}`)
+            .setDescription('Staff cancelled this giveaway. No winners were drawn.');
+    }
     if (g.ended) {
         const winners = g.winners.length ? g.winners.map(id => `<@${id}>`).join(', ') : 'No valid entries 😢';
         return brandedEmbed({ color: COLORS.neutral, footer: footerFor('Giveaway ended') })
@@ -102,11 +111,11 @@ function buildGiveawayEmbed(g) {
         );
 }
 
-function buildGiveawayButton(disabled = false, entries = 0) {
+function buildGiveawayButton(disabled = false, entries = 0, closedLabel = 'Giveaway ended') {
     return new ActionRowBuilder().addComponents(
         new ButtonBuilder()
             .setCustomId(ENTER_ID)
-            .setLabel(disabled ? 'Giveaway ended' : `Enter${entries ? ` (${entries})` : ''}`)
+            .setLabel(disabled ? closedLabel : `Enter${entries ? ` (${entries})` : ''}`)
             .setEmoji('🎉')
             .setStyle(ButtonStyle.Success)
             .setDisabled(disabled),
@@ -148,6 +157,11 @@ async function handleGiveawayEntry(interaction) {
 }
 
 // ── Ending + rerolling ────────────────────────────────────────────────────────
+/**
+ * Draws and announces one giveaway. Whoever saves the draw first owns it, so
+ * the timer and /giveaway end can both be here without drawing twice.
+ * @returns {Promise<{ giveaway: object, announced: string }|null>} null when it was already ended or cancelled
+ */
 async function endGiveaway(client, g) {
     // People who left the server since entering can't be drawn.
     const winners = await drawPresentWinners(client.guilds.cache.get(g.guildId), g.entries, g.winnerCount);
@@ -157,30 +171,40 @@ async function endGiveaway(client, g) {
         { $set: { ended: true, winners, announcedAt: null } },
         { returnDocument: 'after' },
     );
-    if (!ended) return;
+    if (!ended) return null;
     logger.info(`[GIVEAWAY] Ended "${ended.prize}", ${winners.length} winner(s) from ${ended.entries.length} entries.`);
-    await announceWinners(client, ended);
+    return { giveaway: ended, announced: await announceWinners(client, ended) };
 }
 
 /**
  * Pings the winners and records that it happened. The draw is saved first, so
  * when the bot stops or Discord fails in between, the next tick announces the
  * same winners instead of nobody hearing about it.
+ * @returns {Promise<'sent'|'retry'|'failed'>} failed means it can never be sent
  */
 async function announceWinners(client, g) {
     const id = String(g._id);
-    if (!announcedIds.has(id)) {
-        // During an outage the channel list is empty. Wait for it to come back.
-        if (client.guilds.cache.get(g.guildId)?.available === false) return;
-        const channel = client.channels.cache.get(g.channelId);
-        if (channel && !await sendAnnouncement(channel, g)) return;
-        announcedIds.add(id);
+    if (announcing.has(id)) return 'retry';
+    announcing.add(id);
+    try {
+        let result = 'sent';
+        if (!announcedIds.has(id)) {
+            // During an outage the channel list is empty. Wait for it to come back.
+            if (client.guilds.cache.get(g.guildId)?.available === false) return 'retry';
+            const channel = client.channels.cache.get(g.channelId);
+            result = channel ? await sendAnnouncement(channel, g) : 'failed';
+            if (result === 'retry') return result;
+            announcedIds.add(id);
+        }
+        await Giveaway.updateOne({ _id: g._id }, { $set: { announcedAt: new Date() } })
+            .catch(err => logger.warn(`[GIVEAWAY] Could not record the announcement of "${g.prize}", trying again: ${err.message}`));
+        return result;
+    } finally {
+        announcing.delete(id);
     }
-    await Giveaway.updateOne({ _id: g._id }, { $set: { announcedAt: new Date() } });
-    announcedIds.delete(id);
 }
 
-/** @returns {Promise<boolean>} false when it is worth sending again later */
+/** @returns {Promise<'sent'|'retry'|'failed'>} */
 async function sendAnnouncement(channel, g) {
     channel.messages.fetch(g.messageId)
         .then(msg => msg.edit({ embeds: [buildGiveawayEmbed(g)], components: [buildGiveawayButton(true)] }))
@@ -196,12 +220,54 @@ async function sendAnnouncement(channel, g) {
                 nonce: g.messageId, enforceNonce: true,
             }
             : { content: `The giveaway for **${g.prize}** ended with no valid entries.`, allowedMentions: { parse: [] } });
-        return true;
+        return 'sent';
     } catch (err) {
         const giveUp = UNSENDABLE_CODES.has(err.code);
         logger.warn(`[GIVEAWAY] Could not announce "${g.prize}" in ${g.channelId}, ${giveUp ? 'giving up' : 'trying again'}: ${err.message}`);
-        return giveUp;
+        return giveUp ? 'failed' : 'retry';
     }
+}
+
+/**
+ * Ends a running giveaway now. Moving the deadline first closes entries, so
+ * nobody can join while the draw is reading them, and leaves the timer to
+ * finish the job if the bot stops in between.
+ * @returns {Promise<{ giveaway: object, announced: string }|null>} null when it is not running
+ */
+async function endGiveawayNow(client, guildId, messageId) {
+    const g = await Giveaway.findOneAndUpdate(
+        { guildId, messageId, ended: false },
+        { $set: { endsAt: new Date() } },
+        { returnDocument: 'after' },
+    );
+    return g ? endGiveaway(client, g) : null;
+}
+
+/**
+ * Cancels a running giveaway. It is saved as already announced, so no later
+ * tick can ping anyone about it.
+ * @returns {Promise<{ giveaway: object, postUpdated: boolean }|null>} null when it is not running
+ */
+async function cancelGiveaway(client, guildId, messageId) {
+    const giveaway = await Giveaway.findOneAndUpdate(
+        { guildId, messageId, ended: false },
+        { $set: { ended: true, cancelled: true, winners: [], announcedAt: new Date() } },
+        { returnDocument: 'after' },
+    );
+    if (!giveaway) return null;
+    logger.info(`[GIVEAWAY] Cancelled "${giveaway.prize}" with ${giveaway.entries.length} entries.`);
+
+    let postUpdated = false;
+    try {
+        const message = await client.channels.cache.get(giveaway.channelId)?.messages.fetch(giveaway.messageId);
+        if (message) {
+            await message.edit({ embeds: [buildGiveawayEmbed(giveaway)], components: [buildGiveawayButton(true, 0, 'Giveaway cancelled')] });
+            postUpdated = true;
+        }
+    } catch (err) {
+        logger.warn(`[GIVEAWAY] Could not update the post of cancelled "${giveaway.prize}": ${err.message}`);
+    }
+    return { giveaway, postUpdated };
 }
 
 /**
@@ -252,6 +318,8 @@ module.exports = {
     buildGiveawayButton,
     handleGiveawayEntry,
     endGiveaway,
+    endGiveawayNow,
+    cancelGiveaway,
     processEndedGiveaways,
     startGiveawayScheduler,
 };
