@@ -253,7 +253,7 @@ describe('who an error is blamed on', () => {
     });
 
     test('a KkthnxUI thread offers the bug report button, another addon does not', () => {
-        expect(intro(STACK).components[0].toJSON().components[0].custom_id).toBe('bug:start');
+        expect(intro(STACK).components[0].toJSON().components[0].custom_id).toBe('bug:lua');
         expect(intro(BUGSACK).components).toBeUndefined();
     });
 });

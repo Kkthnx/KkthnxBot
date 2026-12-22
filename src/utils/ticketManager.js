@@ -149,6 +149,39 @@ function formatTranscript(ticket, messages, guildName) {
     return header.concat(lines).join('\n');
 }
 
+// One message takes ten files, and this total fits the smallest upload limit.
+const KEEP_IMAGES = 10;
+const KEEP_IMAGES_BYTES = 9 * 1024 * 1024;
+
+/** Newest images that fit in one message. Older ones are named in the transcript. */
+function imagesToKeep(messages) {
+    const images = [...messages].sort((x, y) => y.createdTimestamp - x.createdTimestamp).flatMap(attachmentsOf)
+        .filter(a => String(a.contentType || '').startsWith('image/') && a.url && a.size > 0);
+    const kept = [];
+    let total = 0;
+    for (const a of images) {
+        if (kept.length === KEEP_IMAGES) break;
+        if (total + a.size > KEEP_IMAGES_BYTES) continue;
+        total += a.size;
+        kept.push(a);
+    }
+    return kept.reverse();
+}
+
+/**
+ * Copies a ticket's screenshots next to its transcript, which only holds links
+ * that die with the channel. Never blocks the close: the text is what counts.
+ */
+async function saveImages(destination, ticket, messages) {
+    const images = imagesToKeep(messages);
+    if (!images.length) return;
+    await destination.send({
+        content: `Images from ticket #${ticket.number}`,
+        files: images.map(a => new AttachmentBuilder(a.url, { name: a.name || 'image.png' })),
+        allowedMentions: { parse: [] },
+    }).catch(err => logger.warn(`[TICKET] Could not keep the images of #${ticket.number}: ${err.message}`));
+}
+
 // ---------------------------------------------------------------------------
 // Discord-facing builders
 // ---------------------------------------------------------------------------
@@ -452,6 +485,7 @@ async function finishClose({ guild, channel, ticket, closer, reason }) {
             );
         if (reason) embed.addFields({ name: 'Reason', value: reason.slice(0, 1024) });
         await destination.send({ embeds: [embed], files: [file], allowedMentions: { parse: [] } });
+        await saveImages(destination, ticket, messages);
     } catch (err) {
         logger.error(`[TICKET] Transcript for #${ticket.number} failed:`, err);
         await reopen();
@@ -520,11 +554,12 @@ async function setTicketGuest(interaction, user, add) {
     if (!isStaff(interaction.member, staffRoleIds)) {
         return interaction.reply(ephemeral('Only support staff can change who is in a ticket.'));
     }
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const ticket = await Ticket.findOne({ channelId: interaction.channelId, status: 'open' }).lean();
-    if (!ticket) return interaction.reply(ephemeral('This is not an open ticket channel.'));
-    if (user.bot) return interaction.reply(ephemeral('Bots cannot be added to tickets.'));
+    if (!ticket) return interaction.editReply('This is not an open ticket channel.');
+    if (user.bot) return interaction.editReply('Bots cannot be added to tickets.');
     if (!add && user.id === ticket.openerId) {
-        return interaction.reply(ephemeral('The member who opened the ticket cannot be removed. Close the ticket instead.'));
+        return interaction.editReply('The member who opened the ticket cannot be removed. Close the ticket instead.');
     }
 
     try {
@@ -532,12 +567,15 @@ async function setTicketGuest(interaction, user, add) {
         else await interaction.channel.permissionOverwrites.delete(user.id, `Removed from ticket #${ticket.number} by ${interaction.user.tag}`);
     } catch (err) {
         logger.warn(`[TICKET] Could not ${add ? 'add' : 'remove'} ${user.id} on #${ticket.number}: ${err.message}`);
-        return interaction.reply(ephemeral('I could not change the channel permissions. I need Manage Channels on this channel.'));
+        return interaction.editReply('I could not change the channel permissions. I need Manage Channels on this channel.');
     }
-    return interaction.reply({
+    // A message of its own, because an edited reply pings nobody and the new
+    // person would not know.
+    await interaction.channel.send({
         content: add ? `<@${user.id}> was added to this ticket by <@${interaction.user.id}>.` : `<@${user.id}> was removed from this ticket.`,
         allowedMentions: { users: add ? [user.id] : [] },
-    });
+    }).catch(err => logger.warn(`[TICKET] Could not post who changed on #${ticket.number}: ${err.message}`));
+    return interaction.editReply(add ? 'Added.' : 'Removed.');
 }
 
 // ---------------------------------------------------------------------------
@@ -756,7 +794,7 @@ async function handleChannelDelete(channel) {
 
 module.exports = {
     TYPES, ID, OPEN_COOLDOWN_S, OPEN_CHECK_BUDGET_MS,
-    ticketSettings, channelNameFor, looksLikeTicket, isStaff, buildOverwrites, formatTranscript, sendTranscriptToOpener, setTicketGuest,
+    ticketSettings, channelNameFor, looksLikeTicket, isStaff, buildOverwrites, formatTranscript, imagesToKeep, sendTranscriptToOpener, setTicketGuest,
     buildPanel, buildModal, buildOpening,
     handleTicketButton, handleModalSubmit, closeTicket, handleChannelDelete, closeTicketForLeaver,
     noteTicketActivity, idleQueries, sweepIdleTickets, finishStuckCloses, startIdleTicketSweep,

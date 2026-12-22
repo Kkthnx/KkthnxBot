@@ -30,7 +30,7 @@ const MAX_FIXES_SHOWN = 3;
 const THREAD_NAME_MAX = 100;
 const MOVED_TTL_MS = 60 * 1000;
 const PRODUCT = 'KkthnxUI';
-const BUG_START_ID = 'bug:start'; // bugReportManager ID.start, kept literal to avoid a require cycle
+const BUG_LUA_ID = 'bug:lua'; // bugReportManager ID.lua, kept literal to avoid a require cycle
 // The smallest upload limit a server can have. Bigger files stay on the paste.
 const CARRY_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -210,7 +210,7 @@ function buildThreadBody(parsed, authorId, fixTags) {
 
     if (isProduct(culprit(parsed))) {
         first.components = [new ActionRowBuilder().addComponents(
-            new ButtonBuilder().setCustomId(BUG_START_ID).setLabel('Report a bug').setStyle(ButtonStyle.Danger),
+            new ButtonBuilder().setCustomId(BUG_LUA_ID).setLabel('Report a bug').setStyle(ButtonStyle.Danger),
         )];
     }
 
@@ -219,6 +219,16 @@ function buildThreadBody(parsed, authorId, fixTags) {
         allowedMentions: { parse: [] },
     }));
     return [first, ...fixes];
+}
+
+/**
+ * The error inside a message made by buildThreadBody. `fullText` is that
+ * message with its attached file read in.
+ */
+function errorFromThread(message, fullText) {
+    const inline = /```lua\n([\s\S]*?)\n```/.exec(String(message?.content || ''));
+    if (inline) return inline[1];
+    return String(fullText || '').slice(String(message?.content || '').length).trim();
 }
 
 async function postAll(thread, payloads) {
@@ -322,6 +332,6 @@ async function handleLuaErrorMessage(message, env = process.env) {
 
 module.exports = {
     parseLuaError, stripFences, isLong, threadName, previewLines, culprit, isOtherAddon, matchFixes, luaChannelIds,
-    buildThreadBody, handleLuaErrorMessage, markMoved, wasMovedByBot,
+    buildThreadBody, errorFromThread, handleLuaErrorMessage, markMoved, wasMovedByBot,
     LIMITS: { LONG_LINES, LONG_CHARS, INLINE_MAX, MAX_FIXES_SHOWN },
 };

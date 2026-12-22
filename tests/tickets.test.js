@@ -354,12 +354,53 @@ describe('transcript copy for the member', () => {
     });
 });
 
+describe('screenshots outlive the ticket channel', () => {
+    const MB = 1024 * 1024;
+    let n = 0;
+    const msg = (...files) => ({
+        id: String(++n), createdTimestamp: n, content: '', author: { id: 'u1' },
+        attachments: new Map(files.map((f, k) => [String(k), { name: 'a.png', url: `https://cdn/${n}/${k}`, contentType: 'image/png', size: MB, ...f }])),
+    });
+
+    test('only images are kept, oldest first', () => {
+        const kept = tm.imagesToKeep([msg({ name: 'one.png' }), msg({ name: 'log.txt', contentType: 'text/plain' }, { name: 'x', contentType: null }), msg({ name: 'two.png' })]);
+        expect(kept.map(a => a.name)).toEqual(['one.png', 'two.png']);
+    });
+
+    test('at most ten files and 9 MB, and one huge file does not crowd out the rest', () => {
+        expect(tm.imagesToKeep(Array.from({ length: 14 }, () => msg({ size: 1000 })))).toHaveLength(10);
+        expect(tm.imagesToKeep(Array.from({ length: 14 }, () => msg({})))).toHaveLength(9);
+        expect(tm.imagesToKeep([msg({ name: 'small.png' }), msg({ name: 'huge.png', size: 50 * MB })]).map(a => a.name)).toEqual(['small.png']);
+        expect(tm.imagesToKeep([])).toEqual([]);
+    });
+
+    test.each([['saved', false], ['refused by Discord', true]])('the ticket still closes when images are %s', async (_, fails) => {
+        const send = jest.fn(async (m) => { if (fails && /^Images/.test(m.content || '')) throw new Error('Request entity too large'); });
+        getModLogChannel.mockResolvedValue({ send });
+        Ticket.findOne.mockReturnValue(lean(OPEN));
+        Ticket.findOneAndUpdate.mockReturnValue(lean({ ...OPEN, status: 'closed' }));
+        const i = closeInteraction();
+        const shot = msg({});
+        i.channel.messages.fetch = jest.fn(async () => Object.assign(new Map([[shot.id, shot]]), { last: () => shot }));
+        jest.useFakeTimers();
+        try {
+            await tm.closeTicket(i);
+        } finally {
+            jest.useRealTimers();
+        }
+        expect(send.mock.calls[1][0].files).toHaveLength(1);
+        expect(Ticket.updateOne).toHaveBeenLastCalledWith({ _id: 'x' }, { transcriptLastMessageId: shot.id });
+    });
+});
+
 describe('ticket add and remove', () => {
     function guestInteraction({ staff = true } = {}) {
         return {
             channelId: 'c1',
-            channel: { permissionOverwrites: { edit: jest.fn(async () => {}), delete: jest.fn(async () => {}) } },
+            channel: { send: jest.fn(async () => {}), permissionOverwrites: { edit: jest.fn(async () => {}), delete: jest.fn(async () => {}) } },
             user: { id: 'staff', tag: 'staff' },
+            deferReply: jest.fn(async () => {}),
+            editReply: jest.fn(async () => {}),
             member: { permissions: { has: () => staff }, roles: { cache: new Map() } },
             reply: jest.fn(async () => {}),
         };
@@ -370,7 +411,11 @@ describe('ticket add and remove', () => {
         const i = guestInteraction();
         await tm.setTicketGuest(i, { id: 'dev', bot: false }, true);
         expect(i.channel.permissionOverwrites.edit).toHaveBeenCalledWith('dev', expect.objectContaining({ ViewChannel: true, SendMessages: true }), expect.any(Object));
-        expect(i.reply.mock.calls[0][0].content).toMatch(/added/);
+        const posted = i.channel.send.mock.calls[0][0];
+        expect(posted.content).toMatch(/<@dev> was added/);
+        expect(posted.allowedMentions).toEqual({ users: ['dev'] });
+        // The database is asked only after Discord has its answer.
+        expect(i.deferReply.mock.invocationCallOrder[0]).toBeLessThan(Ticket.findOne.mock.invocationCallOrder.at(-1));
     });
 
     test('non-staff cannot change who is in a ticket', async () => {
