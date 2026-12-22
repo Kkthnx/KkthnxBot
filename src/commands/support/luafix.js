@@ -11,6 +11,7 @@
 const { SlashCommandBuilder, InteractionContextType, PermissionFlagsBits, MessageFlags } = require('discord.js');
 const Tag = require('../../database/TagSchema');
 const { getOrCreateGuildConfig, invalidateGuildConfig } = require('../../utils/guildConfigCache');
+const { chunkLines } = require('../../utils/embedText');
 const { normalize } = require('../tag');
 
 const MATCH_MIN = 6;
@@ -43,7 +44,12 @@ module.exports = {
         if (sub === 'list') {
             if (!fixes.length) return interaction.reply(ephemeral('No Lua fixes yet. Add one with `/luafix add`.'));
             const lines = fixes.map(f => `\`${f.match}\` → \`${f.tag}\``);
-            return interaction.reply(ephemeral(lines.join('\n').slice(0, 1900)));
+            // A full list is several messages long. Cutting it hid fixes staff
+            // then could not find to remove.
+            const [first, ...rest] = chunkLines(lines, 1900);
+            await interaction.reply(ephemeral(first));
+            for (const chunk of rest) await interaction.followUp(ephemeral(chunk));
+            return;
         }
 
         const match = interaction.options.getString('match').trim();

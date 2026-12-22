@@ -67,7 +67,8 @@ describe('claim', () => {
             user: { id: 'staff1' },
             member: { permissions: { has: p => staff && p === PermissionFlagsBits.ManageMessages }, roles: { cache: new Map() } },
             reply: jest.fn(async () => ({})),
-            update: jest.fn(async () => ({})),
+            deferUpdate: jest.fn(async () => ({})),
+            editReply: jest.fn(async () => ({})),
             followUp: jest.fn(async () => ({})),
         };
     }
@@ -83,9 +84,10 @@ describe('claim', () => {
         Ticket.findOneAndUpdate.mockReturnValue(lean({ number: 3, type: 'bug', openerId: 'u1', claimedById: 'staff1', summary: 's' }));
         const i = interaction();
         await tm.handleTicketButton(i);
-        const { embeds, components } = i.update.mock.calls[0][0];
+        const { embeds, components } = i.editReply.mock.calls[0][0];
         expect(embeds[0].data.fields.some(f => f.name === 'Handled by' && f.value === '<@staff1>')).toBe(true);
         expect(components[0].components[0].data.disabled).toBe(true);
+        expect(i.deferUpdate.mock.invocationCallOrder[0]).toBeLessThan(Ticket.findOneAndUpdate.mock.invocationCallOrder[0]);
     });
 
     test('a second claim names who already has it', async () => {
@@ -93,7 +95,7 @@ describe('claim', () => {
         Ticket.findOne.mockReturnValue(lean({ claimedById: 'staff2' }));
         const i = interaction();
         await tm.handleTicketButton(i);
-        expect(i.reply.mock.calls[0][0].content).toContain('<@staff2> is already handling');
+        expect(i.followUp.mock.calls[0][0].content).toContain('<@staff2> is already handling');
     });
 });
 
@@ -150,6 +152,87 @@ describe('idle sweep', () => {
     test('does nothing when turned off', async () => {
         await tm.sweepIdleTickets(client({}), { TICKET_IDLE_HOURS: '0' }, NOW);
         expect(Ticket.find).not.toHaveBeenCalled();
+    });
+});
+
+describe('closes that were cut short', () => {
+    const { getModLogChannel } = require('../src/utils/auditLog');
+    const STUCK = {
+        _id: 't5', number: 5, type: 'bug', openerId: 'u1', channelId: 'c1', guildId: 'g', summary: 's',
+        status: 'closed', closedById: 'staff1', closePending: true, transcriptLastMessageId: null,
+    };
+    let posted;
+
+    function setup(ticket, channelOver = {}) {
+        const channel = {
+            id: 'c1', lastMessageId: '900', send: jest.fn(async () => ({})),
+            messages: { fetch: jest.fn(async () => new Map()) }, delete: jest.fn(async () => ({})), ...channelOver,
+        };
+        Ticket.find.mockReturnValueOnce(lean([ticket]));
+        const guild = { id: 'g', name: 'G', channels: { cache: new Map() } };
+        const client = { user: { id: 'bot', tag: 'bot#1' }, guilds: { cache: new Map([['g', guild]]) }, channels: { cache: new Map([['c1', channel]]) } };
+        return { channel, client, guild };
+    }
+
+    beforeEach(() => {
+        jest.useFakeTimers();
+        posted = jest.fn(async () => ({}));
+        getModLogChannel.mockResolvedValue({ send: posted });
+    });
+    afterEach(() => jest.useRealTimers());
+
+    test('only closes marked pending are looked up, so older records are never touched', async () => {
+        const { client } = setup(STUCK);
+        await tm.finishStuckCloses(client, NOW);
+        expect(Ticket.find.mock.calls[0][0]).toMatchObject({ status: 'closed', closePending: true });
+        expect(Ticket.find.mock.calls[0][0].closedAt.$lt.getTime()).toBeLessThan(NOW);
+        await jest.runAllTimersAsync();
+    });
+
+    test('an unsaved transcript is saved before the channel goes', async () => {
+        const { client, channel } = setup(STUCK);
+        await tm.finishStuckCloses(client, NOW);
+        expect(posted).toHaveBeenCalledTimes(1);
+        expect(channel.delete).not.toHaveBeenCalled();
+        await jest.runAllTimersAsync();
+        expect(channel.delete).toHaveBeenCalledTimes(1);
+    });
+
+    test('a transcript that still cannot be saved keeps the channel', async () => {
+        const { client, channel } = setup(STUCK);
+        posted.mockRejectedValue(new Error('50013'));
+        await tm.finishStuckCloses(client, NOW);
+        await jest.runAllTimersAsync();
+        expect(channel.delete).not.toHaveBeenCalled();
+    });
+
+    test('a saved transcript is not posted twice', async () => {
+        const { client, channel } = setup({ ...STUCK, transcriptLastMessageId: '900' });
+        await tm.finishStuckCloses(client, NOW);
+        expect(posted).not.toHaveBeenCalled();
+        expect(channel.delete).toHaveBeenCalledTimes(1);
+        expect(Ticket.updateOne).toHaveBeenCalledWith({ _id: 't5' }, { closePending: false });
+    });
+
+    test('messages written after the transcript are saved too', async () => {
+        const { client, channel } = setup({ ...STUCK, transcriptLastMessageId: '900' }, { lastMessageId: '1000' });
+        await tm.finishStuckCloses(client, NOW);
+        expect(posted).toHaveBeenCalledTimes(1);
+        await jest.runAllTimersAsync();
+        expect(channel.delete).toHaveBeenCalledTimes(1);
+    });
+
+    test('a channel that is already gone ends the close, but not during an outage', async () => {
+        const gone = setup(STUCK);
+        gone.client.channels.cache.clear();
+        await tm.finishStuckCloses(gone.client, NOW);
+        expect(Ticket.updateOne).toHaveBeenCalledWith({ _id: 't5' }, { closePending: false });
+        Ticket.updateOne.mockClear();
+        const outage = setup(STUCK);
+        outage.client.channels.cache.clear();
+        outage.guild.available = false;
+        await tm.finishStuckCloses(outage.client, NOW);
+        expect(Ticket.updateOne).not.toHaveBeenCalled();
     });
 });
 

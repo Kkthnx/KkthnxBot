@@ -186,3 +186,134 @@ describe('handleLuaErrorMessage', () => {
         expect(getGuildConfig).not.toHaveBeenCalled();
     });
 });
+
+const FRAME = '[KkthnxUI/Modules/Bags/Core.lua]:40: in function <...>';
+const BLIZZARD = 'Blizzard_ActionBar/Mainline/ActionButton.lua:812: attempt to compare number with a secret value';
+
+describe('error formats players paste', () => {
+    test.each([
+        "attempt to perform boolean test on local 'hp' (a secret value)",
+        "attempt to get length of local 't' (a number value)",
+        'attempted to index a forbidden table',
+        'Usage: C_Spell.GetSpellInfo(spellIdentifier)',
+        'script ran too long',
+        "Couldn't find region named 'X'",
+        'invalid order function for sorting',
+        "unexpected symbol near '}'",
+    ])('%s', (message) => {
+        expect(lua.parseLuaError(`1x KkthnxUI/Core/API.lua:40: ${message}`)).toMatchObject({ addon: 'KkthnxUI', file: 'API.lua', line: 40, message });
+    });
+
+    test('a stack alone is enough', () => {
+        expect(lua.parseLuaError(`1x KkthnxUI/Core/API.lua:40: something custom\n${FRAME}`)).not.toBeNull();
+    });
+
+    test.each([
+        ['...ace/AddOns/KkthnxUI/Modules/Castbar.lua', 'KkthnxUI'],
+        ['...dOns/KkthnxUI/Modules/Castbar.lua', 'KkthnxUI'],
+        ['...ce\\AddOns\\Details\\Castbar.lua', 'Details'],
+        ['...dules/UnitFrames/Castbar.lua', null],
+        ['Interface/SharedXML/Castbar.lua', 'SharedXML'],
+    ])('a path cut at the front: %s', (path, addon) => {
+        expect(lua.parseLuaError(`4x ${path}:88: attempt to index field 'x' (a nil value)`)).toMatchObject({ addon, file: 'Castbar.lua', line: 88 });
+    });
+
+    test('a long export string is read quickly', () => {
+        const started = Date.now();
+        for (const chunk of ['a', 'abc/', 'a.', '../']) expect(lua.parseLuaError(chunk.repeat(Math.floor(64000 / chunk.length)))).toBeNull();
+        expect(Date.now() - started).toBeLessThan(2000);
+    });
+});
+
+describe('who an error is blamed on', () => {
+    const intro = text => lua.buildThreadBody(lua.parseLuaError(text), 'u1', [])[0];
+
+    test('an error in Blizzard code with KkthnxUI in the stack is not called another addon', () => {
+        const first = intro(`${BLIZZARD}\n[!BugGrabber/BugGrabber.lua]:5: in function <...>\n${FRAME}`);
+        expect(first.content).toContain('**KkthnxUI**');
+        expect(first.content).not.toMatch(/turned off/);
+        expect(first.components).toHaveLength(1);
+    });
+
+    test('taint names the addon when the stack does not', () => {
+        expect(lua.culprit(lua.parseLuaError(`${BLIZZARD} (execution tainted by 'KkthnxUI')`))).toBe('KkthnxUI');
+    });
+
+    test('an error in Blizzard code called from another addon names that addon', () => {
+        const first = intro(`${BLIZZARD}\n[Details/core.lua]:5: in function <...>`);
+        expect(first.content).toMatch(/Try with Details turned off/);
+        expect(first.components).toBeUndefined();
+    });
+
+    test('an error with only Blizzard code never asks to turn Blizzard code off', () => {
+        const first = intro(BLIZZARD);
+        expect(first.content).toMatch(/Blizzard/);
+        expect(first.content).not.toMatch(/turned off/);
+        expect(first.components).toBeUndefined();
+    });
+
+    test('a KkthnxUI thread offers the bug report button, another addon does not', () => {
+        expect(intro(STACK).components[0].toJSON().components[0].custom_id).toBe('bug:start');
+        expect(intro(BUGSACK).components).toBeUndefined();
+    });
+});
+
+describe('files on a paste', () => {
+    const files = list => new Map(list.map((f, n) => [String(n), { url: `https://cdn.discordapp.com/${f.name}`, size: 1000, contentType: 'image/png', ...f }]));
+    const TXT = { name: 'message.txt', contentType: 'text/plain; charset=utf-8' };
+    let realFetch;
+    beforeEach(() => { realFetch = global.fetch; global.fetch = jest.fn(async () => ({ ok: true, text: async () => STACK })); });
+    afterEach(() => { global.fetch = realFetch; });
+
+    test('a screenshot moves into the thread before the paste is removed', async () => {
+        const { message, thread } = fakeMessage(STACK);
+        message.attachments = files([{ name: 'shot.png' }]);
+        await lua.handleLuaErrorMessage(message, ENV);
+        const carried = thread.send.mock.calls.at(-1)[0].files;
+        expect(carried.map(f => f.name)).toEqual(['shot.png']);
+        expect(thread.send.mock.invocationCallOrder.at(-1)).toBeLessThan(message.delete.mock.invocationCallOrder[0]);
+    });
+
+    test('a file that cannot be carried over keeps the paste', async () => {
+        const failing = fakeMessage(STACK);
+        failing.message.attachments = files([{ name: 'shot.png' }]);
+        failing.thread.send.mockImplementation(async (p) => { if (p.files) throw new Error('too large'); });
+        expect(await lua.handleLuaErrorMessage(failing.message, ENV)).toBe(true);
+        expect(failing.message.delete).not.toHaveBeenCalled();
+
+        const huge = fakeMessage(STACK);
+        huge.message.attachments = files([{ name: 'clip.mp4', size: 200 * 1024 * 1024 }]);
+        expect(await lua.handleLuaErrorMessage(huge.message, ENV)).toBe(true);
+        expect(huge.thread.send).toHaveBeenCalledTimes(1);
+        expect(huge.message.delete).not.toHaveBeenCalled();
+    });
+
+    test('an error pasted as message.txt is read, and the file is not carried over', async () => {
+        const { message, thread } = fakeMessage('');
+        message.attachments = files([TXT]);
+        expect(await lua.handleLuaErrorMessage(message, ENV)).toBe(true);
+        expect(thread.send).toHaveBeenCalledTimes(1);
+        expect(thread.send.mock.calls[0][0].content).toContain('attempt to index local');
+        expect(message.delete).toHaveBeenCalled();
+    });
+
+    test('a text file that could not be read is kept', async () => {
+        global.fetch.mockRejectedValue(new Error('offline'));
+        const { message, thread } = fakeMessage(STACK);
+        message.attachments = files([TXT]);
+        await lua.handleLuaErrorMessage(message, ENV);
+        expect(thread.send.mock.calls.at(-1)[0].files[0].name).toBe('message.txt');
+    });
+
+    test('files outside the support channels are never fetched', async () => {
+        const { message } = fakeMessage('', { channelId: '999999999999999999' });
+        message.attachments = files([TXT]);
+        await lua.handleLuaErrorMessage(message, ENV);
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+});
+
+test('a full-length known fix is posted whole', () => {
+    const content = `${'y'.repeat(1790)} the end`;
+    expect(lua.buildThreadBody(lua.parseLuaError(STACK), 'u1', [{ name: 'n'.repeat(32), content }])[1].content).toContain('the end');
+});
