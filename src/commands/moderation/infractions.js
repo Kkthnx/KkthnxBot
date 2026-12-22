@@ -6,22 +6,31 @@
  */
 
 const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags, InteractionContextType } = require('discord.js');
+const { isValidObjectId } = require('mongoose');
 const Infraction = require('../../database/InfractionSchema');
 const { humanizeDuration } = require('../../utils/duration');
 const { clamp, fitLines, LIMITS } = require('../../utils/embedText');
 const { logModAction, modEmbed, MOD_FOOTER } = require('../../utils/moderationManager');
 
-const TYPE_ICON = { warn: '⚠️', timeout: '🔇', kick: '👢', ban: '🔨', unban: '🔓' };
+const TYPE_ICON = { warn: '⚠️', timeout: '🔇', kick: '👢', ban: '🔨', unban: '🔓', untimeout: '🔊' };
 
 // How much of a reason to show in the list. The full text is kept in the record.
 const REASON_PREVIEW = 180;
 
 const PAGE_SIZE = 15;
 
+// Discord takes 25 choices of up to 100 characters. More rows are searched than
+// shown, so typing a word can still find an older record.
+const CHOICE_LIMIT = 25;
+const CHOICE_NAME_MAX = 100;
+const CHOICE_SEARCH = 200;
+
+const dayOf = date => new Date(date).toISOString().slice(0, 10);
+
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('infractions')
-        .setDescription('View or clear a member\'s moderation history')
+        .setDescription('View, correct or clear a member\'s moderation history')
         .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
         .setContexts(InteractionContextType.Guild)
         .addSubcommand(sub => sub
@@ -29,9 +38,30 @@ module.exports = {
             .setDescription('Show a member\'s infraction history')
             .addUserOption(o => o.setName('target').setDescription('Member to look up').setRequired(true)))
         .addSubcommand(sub => sub
+            .setName('remove')
+            .setDescription('Remove one infraction from a member\'s history (Manage Server)')
+            .addUserOption(o => o.setName('target').setDescription('Member it belongs to').setRequired(true))
+            .addStringOption(o => o.setName('infraction').setDescription('Which one, pick it from the list').setRequired(true).setAutocomplete(true)))
+        .addSubcommand(sub => sub
             .setName('clear')
             .setDescription('Clear a member\'s infraction history (Manage Server)')
             .addUserOption(o => o.setName('target').setDescription('Member to clear').setRequired(true))),
+
+    /** Lists the chosen member's infractions, newest first, matched on what is typed. */
+    async autocomplete(interaction) {
+        const targetId = interaction.options.get('target')?.value;
+        if (!targetId || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) return interaction.respond([]);
+
+        const query = interaction.options.getFocused(true).value.trim().toLowerCase();
+        const records = await Infraction.find({ guildId: interaction.guild.id, userId: targetId })
+            .sort({ createdAt: -1 }).limit(CHOICE_SEARCH).lean();
+        const choices = records
+            .map(r => ({ label: `${dayOf(r.createdAt)} ${r.type}: ${r.reason}`, value: String(r._id) }))
+            .filter(c => c.label.toLowerCase().includes(query))
+            .slice(0, CHOICE_LIMIT)
+            .map(c => ({ name: clamp(c.label, CHOICE_NAME_MAX), value: c.value }));
+        return interaction.respond(choices);
+    },
 
     async execute(interaction) {
         const sub = interaction.options.getSubcommand();
@@ -56,6 +86,38 @@ module.exports = {
                 ],
             });
             return interaction.editReply({ content: `🧹 Cleared **${deletedCount}** infraction(s) for <@${targetUser.id}>.` });
+        }
+
+        // Undoing one wrong warn used to mean wiping the whole history. Strikes
+        // are counted from these records, so a removed warn stops counting too.
+        if (sub === 'remove') {
+            if (!interaction.member.permissions.has(PermissionFlagsBits.ManageGuild)) {
+                return interaction.reply({ content: 'You need the **Manage Server** permission to remove an infraction.', flags: MessageFlags.Ephemeral });
+            }
+            const id = interaction.options.getString('infraction');
+            if (!isValidObjectId(id)) {
+                return interaction.reply({ content: 'Pick the infraction from the list that appears while you type.', flags: MessageFlags.Ephemeral });
+            }
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+            const owner = { guildId: interaction.guild.id, userId: targetUser.id };
+            const removed = await Infraction.findOneAndDelete({ _id: id, ...owner }).lean();
+            if (!removed) {
+                return interaction.editReply({ content: `<@${targetUser.id}> has no such infraction, it may already be gone.` });
+            }
+            // The mod-log keeps what the record said, since the record is gone.
+            await logModAction({
+                guild: interaction.guild,
+                moderator: interaction.user,
+                title: 'Infraction removed',
+                fields: [
+                    { name: 'User', value: `<@${targetUser.id}> \`${targetUser.tag}\``, inline: true },
+                    { name: 'Was', value: `${removed.type} by <@${removed.moderatorId}> on ${dayOf(removed.createdAt)}`, inline: true },
+                    { name: 'Reason it gave', value: clamp(removed.reason || 'No reason provided', LIMITS.fieldValue), inline: false },
+                ],
+            });
+            const left = await Infraction.countDocuments(owner);
+            return interaction.editReply({ content: `🧹 Removed that ${removed.type} from <@${targetUser.id}>. They have **${left}** infraction(s) left. This only changes the record, an active timeout or ban stays.` });
         }
 
         // view

@@ -23,7 +23,7 @@ function modEmbed() {
     return brandedEmbed({ color: COLORS.danger, footer: MOD_FOOTER });
 }
 
-const ACTION_VERB = { warn: 'warned', timeout: 'timed out', kick: 'kicked', ban: 'banned', unban: 'unbanned' };
+const ACTION_VERB = { warn: 'warned', timeout: 'timed out', kick: 'kicked', ban: 'banned', unban: 'unbanned', untimeout: 'released from timeout' };
 
 // Discord caps audit log reasons at 512 characters. The reason option allows
 // 500 and the moderator tag prefix adds up to ~39 more, so a max-length reason
@@ -115,8 +115,10 @@ async function recordInfraction({ guild, targetUser, moderator, type, reason, du
  * @param {import('discord.js').User} opts.moderator
  * @param {string} opts.title
  * @param {{name: string, value: string, inline?: boolean}[]} opts.fields
+ * @param {string} [opts.description]
+ * @param {object[]} [opts.components] button rows for entries staff can act on
  */
-async function logModAction({ guild, moderator, title, fields }) {
+async function logModAction({ guild, moderator, title, fields, description = null, components = [] }) {
     try {
         const channel = await getModLogChannel(guild);
         if (!channel) return;
@@ -124,8 +126,9 @@ async function logModAction({ guild, moderator, title, fields }) {
         const embed = modEmbed()
             .setTitle(title)
             .addFields({ name: 'Moderator', value: `<@${moderator.id}>`, inline: true }, ...fields);
+        if (description) embed.setDescription(description);
 
-        await channel.send({ embeds: [embed] }).catch(() => {});
+        await channel.send({ embeds: [embed], components }).catch(() => {});
     } catch (err) {
         logger.error('Failed to write mod-log action:', err);
     }

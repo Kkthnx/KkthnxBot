@@ -19,9 +19,9 @@ Built on Discord.js v14 and Node.js, stored in MongoDB, and run under a sharding
 - A bug report wizard. It collects game, versions, what happened, steps, what the player was doing, the Lua error and a screenshot, then opens a tagged forum post. Wowhead links in the report are listed as game context, and the KkthnxUI module the Lua error points at is named on the post and the issue. The bot only reads the pasted links and never contacts Wowhead. Open reports that look similar, or that share a quest, item or error line, are shown first, so members can add to an existing report instead of filing a duplicate. A GitHub issue draft waits in the staff review channel, listing open reports that hit the same error line or name the same quest or item, until a Developer or Moderator approves it. The issue goes to the repository of the reported game. When the version belongs to the other addon, the draft offers to move it. When the issue closes, the post is retagged Fixed or Closed and the reporter is told, and told again when the release with the fix is out. Someone reporting a bug that is already fixed sees that first. `/bug overview` shows reviewers what is open for each game.
 
 **Moderation**
-- `/warn`, `/timeout`, `/kick`, `/ban` (permanent or timed), `/massban`, `/unban`, `/purge`, `/lock`, `/slowmode`, and a per-member infraction history.
+- `/warn`, `/timeout`, `/untimeout`, `/kick`, `/ban` (permanent or timed), `/massban`, `/unban`, `/purge`, `/lock`, `/slowmode`, and a per-member infraction history where one wrong entry can be removed.
 - Auto-mod for slurs, invites, known phishing domains, mention spam, floods and repeated messages.
-- Raid mode that trips on a join flood and holds new members until staff clear the raiders.
+- Raid mode that trips on a join flood and holds new members until staff clear the raiders. The alert names who joined just before it tripped, with a button to time them out.
 - Audit log in the mod-log channel, strike escalation, and an appeal flow. Details are in [docs/MODERATION.md](docs/MODERATION.md).
 
 **Community**
@@ -37,7 +37,7 @@ Built on Discord.js v14 and Node.js, stored in MongoDB, and run under a sharding
 | --- | --- |
 | Support | `/version` `/download` `/changelog` `/install` `/faq` `/ticket` `/bug` `/tag` `/luafix` |
 | Community | `/showcase` `/roles` `/reactionrole` `/suggest` `/poll` `/giveaway` `/remind` `/verify` |
-| Moderation | `/warn` `/timeout` `/kick` `/ban` `/massban` `/unban` `/infractions` `/purge` `/lock` `/unlock` `/slowmode` `/raidmode` `/appeal` |
+| Moderation | `/warn` `/timeout` `/untimeout` `/kick` `/ban` `/massban` `/unban` `/infractions` `/purge` `/lock` `/unlock` `/slowmode` `/raidmode` `/appeal` |
 | Info | `/help` `/stats` `/serverinfo` `/userinfo` `/avatar` `/botinfo` `/forgetme` |
 | Admin | `/settings` |
 

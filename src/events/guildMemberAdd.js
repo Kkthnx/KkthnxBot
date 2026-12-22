@@ -7,9 +7,10 @@
 
 const { BRAND, brandedEmbed, COLORS } = require('../utils/brand');
 const { welcomeText } = require('../utils/welcomeCopy');
-const { recordJoin } = require('../utils/joinFlood');
+const { recordJoin, recentJoiners } = require('../utils/joinFlood');
 const { isRaidMode, setRaidMode, recordHeldJoin, AUTO_DURATION_MS } = require('../utils/raidMode');
 const { getGuildConfig } = require('../utils/guildConfigCache');
+const { buildRaidAlert } = require('../utils/raidRelease');
 const { logModAction } = require('../utils/moderationManager');
 const { humanizeDuration } = require('../utils/duration');
 const channels = require('../utils/channels');
@@ -22,7 +23,7 @@ module.exports = {
 
         // Check the join rate first. Under a flood the welcome DM is skipped,
         // because a burst of DMs looks like spam to Discord.
-        const { flooded, recent } = recordJoin(member.guild.id);
+        const { flooded, recent } = recordJoin(member.guild.id, Date.now(), { memberId: member.id });
 
         // A flood trips raid mode automatically: joins get held (no role, no
         // DM, no welcome post) until it passes. Mods can also flip it by hand
@@ -33,6 +34,7 @@ module.exports = {
                 guild: member.guild,
                 moderator: member.client.user,
                 title: 'Raid mode auto-enabled',
+                ...buildRaidAlert(recentJoiners(member.guild.id)),
                 fields: [
                     { name: 'Joins', value: `${recent} in the last 20s`, inline: true },
                     { name: 'Duration', value: humanizeDuration(AUTO_DURATION_MS), inline: true },

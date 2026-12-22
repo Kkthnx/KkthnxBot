@@ -201,6 +201,47 @@ describe('runAntiSpam', () => {
         expect(last.channel.send).toHaveBeenCalledWith(expect.stringContaining('timed out for spamming'));
     });
 
+    test('a flood takes the whole burst down, across channels, but not older messages', async () => {
+        const a = makeChannel('a');
+        const b = makeChannel('b');
+        const guild = { id: 'g1', channels: { cache: new Map([['a', a], ['b', b]]) } };
+        const post = async (channel, content) => {
+            const msg = makeMessage({ channel, content });
+            msg.guild = guild;
+            await runAntiSpam(msg, {});
+            return msg;
+        };
+        const old = await post(a, 'said this a while ago');
+        jest.advanceTimersByTime(60000);
+        const burst = [];
+        for (let i = 0; i < 6; i += 1) burst.push(await post(i % 2 ? a : b, `burst line ${i}`));
+
+        const removed = [...a.messages.delete.mock.calls, ...b.messages.delete.mock.calls].map(c => c[0]);
+        expect(removed.sort()).toEqual(burst.slice(0, 5).map(m => m.id).sort());
+        expect(removed).not.toContain(old.id);
+        expect(burst[5].delete).toHaveBeenCalled();
+    });
+
+    test('messages that land while the timeout is on its way are removed too', async () => {
+        const channel = makeChannel();
+        const late = makeMessage({ channel, content: 'one more before the timeout' });
+        for (let i = 0; i < 6; i += 1) {
+            const msg = makeMessage({ channel, content: `burst line ${i}` });
+            if (i === 5) msg.member.timeout.mockImplementation(async () => { await runAntiSpam(late, {}); });
+            await runAntiSpam(msg, {});
+        }
+        expect(channel.messages.delete).toHaveBeenCalledWith(late.id);
+    });
+
+    test('a mention trip removes the recent messages before it as well', async () => {
+        const channel = makeChannel();
+        const before = makeMessage({ channel, content: 'look at this everyone' });
+        await runAntiSpam(before, {});
+        const users = new Map(Array.from({ length: 6 }, (_, i) => [`m${i}`, {}]));
+        await runAntiSpam(makeMessage({ channel, mentions: { users, roles: new Map(), everyone: false } }), {});
+        expect(channel.messages.delete.mock.calls).toEqual([[before.id]]);
+    });
+
     test('a refused timeout is NOT recorded or announced as if it worked', async () => {
         let last;
         for (let i = 0; i < 6; i += 1) {

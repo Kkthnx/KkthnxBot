@@ -21,25 +21,31 @@
 const DEFAULT_MAX_JOINS = 10;
 const DEFAULT_WINDOW_MS = 20 * 1000;
 
-const joins = new Map(); // guildId -> timestamps (ms) inside the window
+const joins = new Map(); // guildId -> { at, id } inside the window
 
 /**
  * Records a join and reports whether the guild is currently being flooded.
  *
  * @param {string} guildId
  * @param {number} [now]
- * @param {{ maxJoins?: number, windowMs?: number }} [opts]
+ * @param {{ maxJoins?: number, windowMs?: number, memberId?: string }} [opts]
  * @returns {{ flooded: boolean, recent: number }}
  */
 function recordJoin(guildId, now = Date.now(), opts = {}) {
     const maxJoins = opts.maxJoins ?? DEFAULT_MAX_JOINS;
     const windowMs = opts.windowMs ?? DEFAULT_WINDOW_MS;
 
-    const recent = (joins.get(guildId) || []).filter(t => now - t < windowMs);
-    recent.push(now);
+    const recent = (joins.get(guildId) || []).filter(j => now - j.at < windowMs);
+    recent.push({ at: now, id: opts.memberId ?? null });
     joins.set(guildId, recent);
 
     return { flooded: recent.length > maxJoins, recent: recent.length };
+}
+
+/** Who joined inside the window, oldest first, each member once. */
+function recentJoiners(guildId, now = Date.now(), windowMs = DEFAULT_WINDOW_MS) {
+    const inWindow = (joins.get(guildId) || []).filter(j => j.id && now - j.at < windowMs);
+    return [...new Set(inWindow.map(j => j.id))];
 }
 
 /**
@@ -47,8 +53,8 @@ function recordJoin(guildId, now = Date.now(), opts = {}) {
  * months ago isn't still holding a timestamp array.
  */
 function sweepIdle(now = Date.now(), idleMs = 10 * 60 * 1000) {
-    for (const [guildId, timestamps] of joins) {
-        if (!timestamps.length || now - timestamps[timestamps.length - 1] > idleMs) {
+    for (const [guildId, recent] of joins) {
+        if (!recent.length || now - recent[recent.length - 1].at > idleMs) {
             joins.delete(guildId);
         }
     }
@@ -59,4 +65,4 @@ function _clearAll() {
     joins.clear();
 }
 
-module.exports = { recordJoin, sweepIdle, _clearAll, DEFAULT_MAX_JOINS, DEFAULT_WINDOW_MS };
+module.exports = { recordJoin, recentJoiners, sweepIdle, _clearAll, DEFAULT_MAX_JOINS, DEFAULT_WINDOW_MS };

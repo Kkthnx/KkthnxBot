@@ -40,8 +40,9 @@ module.exports = {
         if (sub === 'release') {
             await interaction.deferReply({ flags: MessageFlags.Ephemeral });
             const result = await releaseHeldMembers(interaction.guild);
+            const liftedNote = result.lifted ? ` Lifted **${result.lifted}** hold timeout(s).` : '';
             if (result.noRole) {
-                return interaction.editReply({ content: `There's no member role configured in this server to hand out, so nothing was released. ${result.waiting} held member(s) are still waiting.` });
+                return interaction.editReply({ content: `There's no member role configured in this server to hand out, so no roles were given. ${result.waiting} held member(s) are still waiting.${liftedNote}` });
             }
             await logModAction({
                 guild: interaction.guild,
@@ -51,9 +52,10 @@ module.exports = {
                     { name: 'Released', value: `${result.released}`, inline: true },
                     { name: 'Already gone', value: `${result.gone}`, inline: true },
                     { name: 'Failed', value: `${result.failed}`, inline: true },
+                    { name: 'Timeouts lifted', value: `${result.lifted}`, inline: true },
                 ],
             });
-            return interaction.editReply({ content: `Released **${result.released}** held member(s). ${result.gone} had already left or been banned, ${result.failed} failed.` });
+            return interaction.editReply({ content: `Released **${result.released}** held member(s). ${result.gone} had already left or been banned, ${result.failed} failed.${liftedNote}` });
         }
 
         if (sub === 'off') {

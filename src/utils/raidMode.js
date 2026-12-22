@@ -24,6 +24,10 @@ const MAX_HELD_IDS = 500;
 const states = new Map(); // guildId -> { until, auto, heldJoins }
 const held = new Map(); // guildId -> Set of member IDs held, survives the raid window
 
+// Members a moderator timed out from the raid alert: guildId -> Map of member ID
+// to when that timeout ends, so a release can lift it again.
+const timedOut = new Map();
+
 /** True while raid mode is active for the guild. Expired states clean up here. */
 function isRaidMode(guildId, now = Date.now()) {
     const state = states.get(guildId);
@@ -59,15 +63,41 @@ function recordHeldJoin(guildId, memberId = null) {
     if (!state) return 0;
     state.heldJoins += 1;
 
-    if (memberId) {
-        let ids = held.get(guildId);
-        if (!ids) {
-            ids = new Set();
-            held.set(guildId, ids);
-        }
-        if (ids.size < MAX_HELD_IDS) ids.add(memberId);
-    }
+    if (memberId) rememberHeld(guildId, memberId);
     return state.heldJoins;
+}
+
+function rememberHeld(guildId, memberId) {
+    let ids = held.get(guildId);
+    if (!ids) {
+        ids = new Set();
+        held.set(guildId, ids);
+    }
+    if (ids.size < MAX_HELD_IDS) ids.add(memberId);
+}
+
+/**
+ * Puts a member who joined before raid mode tripped on hold with the rest, and
+ * notes when their timeout ends.
+ */
+function recordHoldTimeout(guildId, memberId, until) {
+    rememberHeld(guildId, memberId);
+    if (!timedOut.has(guildId)) timedOut.set(guildId, new Map());
+    const members = timedOut.get(guildId);
+    // Ended timeouts need no lifting, so they make room first.
+    for (const [id, end] of members) if (end <= Date.now()) members.delete(id);
+    if (members.size < MAX_HELD_IDS) members.set(memberId, until);
+}
+
+/** The hold timeouts still to be lifted, member ID to end time. */
+function holdTimeouts(guildId) {
+    return new Map(timedOut.get(guildId));
+}
+
+/** Forgets one hold timeout, once it is lifted or no longer ours to lift. */
+function forgetHoldTimeout(guildId, memberId) {
+    const members = timedOut.get(guildId);
+    if (members?.delete(memberId) && !members.size) timedOut.delete(guildId);
 }
 
 /** How many held members are waiting to be released. */
@@ -86,6 +116,7 @@ function takeHeldMembers(guildId) {
 function _clearAll() {
     states.clear();
     held.clear();
+    timedOut.clear();
 }
 
-module.exports = { isRaidMode, setRaidMode, recordHeldJoin, heldCount, takeHeldMembers, AUTO_DURATION_MS, MAX_HELD_IDS, _clearAll };
+module.exports = { isRaidMode, setRaidMode, recordHeldJoin, recordHoldTimeout, holdTimeouts, forgetHoldTimeout, heldCount, takeHeldMembers, AUTO_DURATION_MS, MAX_HELD_IDS, _clearAll };
