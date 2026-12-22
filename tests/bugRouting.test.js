@@ -359,6 +359,42 @@ describe('after the fix', () => {
     });
 });
 
+describe('reporting from a Lua error thread', () => {
+    const { buildThreadBody, parseLuaError } = require('../src/utils/luaErrors');
+    const short = 'Interface/AddOns/KkthnxUI/Modules/Bags/Bank.lua:88: attempt to index a nil value';
+    const long = `${short}\n${'Stack: a line of the stack trace\n'.repeat(80)}`.trim();
+
+    test.each([['inline', short], ['attached', long]])('an %s error comes along by itself', async (_, error) => {
+        const post = buildThreadBody(parseLuaError(error), USER, [])[0];
+        const file = post.files?.[0];
+        const originalFetch = global.fetch;
+        global.fetch = jest.fn(async () => ({ ok: true, text: async () => file.attachment.toString('utf8') }));
+        const values = { bug_game: '', bug_addon: '1.1.24', bug_summary: 'Bank is empty', bug_steps: 'open it' };
+        const i = {
+            customId: bug.ID.luaModal, user: { id: USER }, guild: fakeGuild().guild,
+            message: {
+                content: post.content,
+                attachments: new Map(file ? [['1', { url: 'https://cdn.discordapp.com/a/lua-error.txt', size: 3000, contentType: 'text/plain; charset=utf-8' }]] : []),
+            },
+            fields: { getStringSelectValues: () => ['forever'], getTextInputValue: id => values[id] },
+            deferReply: jest.fn(), editReply: jest.fn(),
+        };
+        try {
+            await bug.handleBugModal(i);
+        } finally {
+            global.fetch = originalFetch;
+        }
+        expect(i.editReply.mock.calls[0][0].content).toMatch(/ready to post/);
+        expect(bug.takeDraft(USER).luaError).toBe(error);
+    });
+
+    test('the thread button opens the form that keeps the error', async () => {
+        const showModal = jest.fn();
+        await bug.handleBugButton({ customId: 'bug:lua', user: { id: USER }, guild: fakeGuild().guild, showModal, reply: jest.fn() });
+        expect(showModal.mock.calls[0][0].toJSON().custom_id).toBe('bug:modal:main:lua');
+    });
+});
+
 describe('/bug check', () => {
     test('names what is missing for each game', async () => {
         const { guild } = fakeGuild();

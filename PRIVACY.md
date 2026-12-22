@@ -30,7 +30,7 @@ The bot does **not** store the content of ordinary chat messages. Message text i
 
 It does store text you deliberately submit to a bot feature, as listed above.
 
-Some features copy messages into Discord itself rather than into bot storage. The auto-moderation filter and the audit log post deleted or edited messages to the mod-log channel, a closed ticket's conversation is posted as a transcript file in a staff channel and sent to the member who opened it by DM, and the starboard reposts highlighted messages from channels everyone can read. Those copies are Discord messages in the server and follow the server's own retention.
+Some features copy messages into Discord itself rather than into bot storage. The auto-moderation filter and the audit log post deleted or edited messages to the mod-log channel, a closed ticket's conversation is posted as a transcript file in a staff channel, along with up to ten of its images, and the transcript is sent to the member who opened it by DM, and the starboard reposts highlighted messages from channels everyone can read. Those copies are Discord messages in the server and follow the server's own retention.
 
 ### GitHub
 

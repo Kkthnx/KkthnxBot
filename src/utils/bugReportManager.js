@@ -42,7 +42,7 @@ const { createIssue, getIssueState, getRepoAccess, hasToken } = require('./githu
 const { startPolling } = require('./scheduler');
 const { isSnowflake } = require('./snowflake');
 const { tokens, channelIds: answerChannelIds } = require('./autoAnswer');
-const { parseLuaError, stripFences, luaChannelIds } = require('./luaErrors');
+const { parseLuaError, stripFences, luaChannelIds, errorFromThread } = require('./luaErrors');
 const { findWowheadRefs, refLabel, sharedRef } = require('./wowhead');
 const { consume } = require('./commandCooldowns');
 const logger = require('./logger');
@@ -50,7 +50,9 @@ const logger = require('./logger');
 const ID = {
     prefix: 'bug:',
     start: 'bug:start',
+    lua: 'bug:lua',          // on a Lua error thread, takes the error along
     mainModal: 'bug:modal:main',
+    luaModal: 'bug:modal:main:lua',
     extraModal: 'bug:modal:extra',
     addExtra: 'bug:extra',
     submit: 'bug:submit',
@@ -277,14 +279,14 @@ function textLabel(label, input) {
     return new LabelBuilder().setLabel(label).setTextInputComponent(input);
 }
 
-function buildMainModal() {
+function buildMainModal(customId = ID.mainModal) {
     const flavor = new StringSelectMenuBuilder()
         .setCustomId(FIELD.flavor)
         .setPlaceholder('Pick one')
         .addOptions(Object.entries(FLAVORS).map(([value, label]) => new StringSelectMenuOptionBuilder().setLabel(label).setValue(value)));
 
     return new ModalBuilder()
-        .setCustomId(ID.mainModal)
+        .setCustomId(customId)
         .setTitle('Report a bug')
         .addLabelComponents(
             new LabelBuilder().setLabel('Game flavor').setStringSelectMenuComponent(flavor),
@@ -428,11 +430,11 @@ function forumChannel(guild, env = process.env) {
     return forum && forum.type === ChannelType.GuildForum ? forum : null;
 }
 
-async function openWizard(interaction) {
+async function openWizard(interaction, modalId = ID.mainModal) {
     if (!forumChannel(interaction.guild)) {
         return interaction.reply(ephemeral('Bug reports are not set up yet. Please open a ticket instead.'));
     }
-    return interaction.showModal(buildMainModal());
+    return interaction.showModal(buildMainModal(modalId));
 }
 
 async function handleMainModal(interaction) {
@@ -447,11 +449,16 @@ async function handleMainModal(interaction) {
         summary: f.getTextInputValue(FIELD.summary).trim().slice(0, LIMIT.summary),
         steps: f.getTextInputValue(FIELD.steps).trim().slice(0, LIMIT.steps),
     };
-    const draftId = putDraft(interaction.user.id, draft);
 
     // The checks below ask the database and GitHub, which can outlast the
     // three seconds Discord waits for an answer.
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    // Opened from a Lua error thread, so the error is already known.
+    if (interaction.customId === ID.luaModal && interaction.message) {
+        const error = errorFromThread(interaction.message, await readFullText(interaction.message));
+        draft.luaError = error.slice(0, LIMIT.lua);
+    }
+    const draftId = putDraft(interaction.user.id, draft);
     return interaction.editReply(await draftPrompt(interaction.guild.id, draft, draftId));
 }
 
@@ -1038,11 +1045,11 @@ async function refuseCooldown(interaction) {
 
 async function handleBugButton(interaction) {
     const id = interaction.customId;
-    if (id === ID.start) {
+    if (id === ID.start || id === ID.lua) {
         // The panel button skipped the /bug cooldown, so it could be pressed to
         // file reports back to back. Same bucket, so neither path dodges the other.
         if (await refuseCooldown(interaction)) return;
-        return openWizard(interaction);
+        return openWizard(interaction, id === ID.lua ? ID.luaModal : ID.mainModal);
     }
     if (id.startsWith(ID.addExtra)) return handleAddExtraButton(interaction);
     if (id.startsWith(ID.submit)) return handleSubmitButton(interaction);
@@ -1053,7 +1060,7 @@ async function handleBugButton(interaction) {
 }
 
 async function handleBugModal(interaction) {
-    if (interaction.customId === ID.mainModal) return handleMainModal(interaction);
+    if (interaction.customId === ID.mainModal || interaction.customId === ID.luaModal) return handleMainModal(interaction);
     if (interaction.customId.startsWith(ID.extraModal)) return handleExtraModal(interaction);
 }
 
