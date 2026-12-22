@@ -15,14 +15,16 @@ const tagCommand = require('../tag');
 
 const INSTALL_TAG = 'install';
 
+/** A stored answer by name, counted as used, or null. */
+function useEntry(guildId, name) {
+    return Tag.findOneAndUpdate({ guildId, name }, { $inc: { uses: 1 } }).lean();
+}
+
 /** Posts a stored answer publicly, or explains privately how to add it. */
 async function postAnswer(interaction, rawName) {
     const name = tagCommand.normalize(rawName);
     if (!name) return interaction.reply({ content: 'Pick an FAQ entry.', flags: MessageFlags.Ephemeral });
-    const entry = await Tag.findOneAndUpdate(
-        { guildId: interaction.guild.id, name },
-        { $inc: { uses: 1 } },
-    ).lean();
+    const entry = await useEntry(interaction.guild.id, name);
     if (!entry) {
         return interaction.reply({
             content: `No FAQ entry named \`${name}\` yet. Staff can add it with \`/tag create name:${name}\`.`,
@@ -45,6 +47,6 @@ module.exports = {
         return postAnswer(interaction, interaction.options.getString('name'));
     },
 
-    postAnswer,
+    useEntry,
     INSTALL_TAG,
 };

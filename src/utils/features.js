@@ -13,6 +13,7 @@
 const PRODUCTS = {
     retail: {
         label: 'Retail',
+        folder: '_retail_',
         productName: 'KkthnxUI',
         repo: 'Kkthnx-Wow/KkthnxUI',
         curseforgeUrl: 'https://www.curseforge.com/wow/addons/kkthnxui',
@@ -22,6 +23,7 @@ const PRODUCTS = {
     },
     forever: {
         label: 'Forever',
+        folder: '_forever_',
         productName: 'KkthnxUI Forever',
         repo: 'Kkthnx-Wow/KkthnxUI-Forever',
         curseforgeUrl: 'https://www.curseforge.com/wow/addons/kkthnxui-forever',
@@ -46,6 +48,7 @@ function supportSettings(env = process.env, flavor = DEFAULT_PRODUCT) {
     return {
         key,
         label: p.label,
+        folder: p.folder,
         productName: p.productName,
         repo: (env[p.repoEnv] || '').trim() || p.repo,
         curseforgeUrl: (env[p.curseforgeEnv] || '').trim() || p.curseforgeUrl,

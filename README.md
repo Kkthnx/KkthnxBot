@@ -10,7 +10,7 @@ Built on Discord.js v14 and Node.js, stored in MongoDB, and run under a sharding
 - KkthnxUI (Retail) and KkthnxUI Forever are treated as two addons, each with its own repository, versions and CurseForge page.
 - `/version` and `/download` show the latest release of each game with CurseForge, GitHub and direct zip links. `/changelog` shows recent release notes. All three take a `game` option.
 - New GitHub releases of both addons post in the changelog channel by themselves, pinging the opt-in Release Pings, Forever Pings or Beta Pings role.
-- `/faq` and `/install` post answers saved with `/tag`, so staff edit them without a redeploy.
+- `/faq` posts answers saved with `/tag`, so staff edit them without a redeploy. `/install` shows the steps for Retail, Forever or both, with the right game folder for each. A tag named `install`, `install-retail` or `install-forever` replaces the built-in text.
 - Long Lua error pastes in the support channels move into a thread with a short preview left behind. Errors from other addons are flagged, and staff link known fixes to error text with `/luafix`.
 - Plain questions in the support channels that clearly match an FAQ entry get that answer, and messages that read like a bug report get the Report a bug button. It stays quiet when unsure, never answers staff, and replies to each member at most once every ten minutes. Someone who mentions an older version is told the latest one for their game first.
 - FAQ answers carry Helped and Not it buttons. Questions the FAQ missed go to the mod-log in a weekly digest, and `/tag unanswered` shows them any time, so the FAQ grows from real questions.
@@ -62,7 +62,7 @@ Run these as someone with Manage Server.
 2. Make `bug-reports` a forum channel with the tags Retail, Forever, New, Needs Info, Filed, Fixed and Closed. Members should be able to reply in posts but not create them, so every report goes through the wizard.
 3. Fill in the ticket, bug and changelog IDs in `.env`, then restart. `/bug check` lists anything still missing between a report and GitHub, for each game.
 4. `/ticket panel` in `create-ticket`, and `/bug panel` to pin the Report a bug post in the forum.
-5. `/tag create name:install` with the install steps, plus any FAQ entries.
+5. `/tag create` for your FAQ entries. `/install` works without one.
 6. `/roles preset pack:version`, `pack:pings` and `pack:classes` for the self-assign roles.
 7. `/settings set starboardChannelId <id>`, then `/showcase post` in `welcome` for the welcome post and its featured setup.
 8. `/verify setup role:@Member` then `/verify post channel:#rules` for the rules gate. Lock member channels to that role first.
