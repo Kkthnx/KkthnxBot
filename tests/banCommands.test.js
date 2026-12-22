@@ -135,6 +135,13 @@ describe('/unban', () => {
         expect(clearTempBan).toHaveBeenCalledWith('g1', TARGET);
     });
 
+    test('the audit reason goes through the length cap', async () => {
+        const i = unbanInteraction(true);
+        mod.auditReason.mockReturnValueOnce('capped');
+        await unban.execute(i);
+        expect(i.guild.members.unban).toHaveBeenCalledWith(TARGET, 'capped');
+    });
+
     test('says so when the user is not banned', async () => {
         const i = unbanInteraction(false);
         await unban.execute(i);

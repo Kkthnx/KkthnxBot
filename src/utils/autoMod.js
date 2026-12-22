@@ -42,18 +42,34 @@ async function postTempNotice(channel, content, ttlMs = NOTICE_TTL_MS) {
     return sent;
 }
 
+/**
+ * What a forwarded message carries. Discord leaves the forward's own content
+ * empty and puts the original in a snapshot, so checking content alone let any
+ * slur, invite or scam link through as long as it was forwarded.
+ */
+function snapshotsOf(message) {
+    return message.messageSnapshots?.size ? [...message.messageSnapshots.values()] : [];
+}
+
+/** The text a reader sees: the message itself plus anything it forwards. */
+function visibleText(message) {
+    const snapshots = snapshotsOf(message);
+    if (!snapshots.length) return message.content;
+    return [message.content, ...snapshots.map(s => s.content)].filter(Boolean).join('\n');
+}
+
 /** Text carried by attachments, stickers and embeds, joined for the filter. */
 function collectExtraText(message) {
     const extras = [];
 
-    for (const attachment of message.attachments.values()) {
+    for (const attachment of message.attachments?.values() ?? []) {
         if (attachment.name) extras.push(attachment.name);
         if (attachment.url) extras.push(attachment.url);
     }
-    for (const sticker of message.stickers.values()) {
+    for (const sticker of message.stickers?.values() ?? []) {
         if (sticker.name) extras.push(sticker.name);
     }
-    for (const embed of message.embeds) {
+    for (const embed of message.embeds ?? []) {
         if (embed.title) extras.push(embed.title);
         if (embed.description) extras.push(embed.description);
         if (embed.fields) {
@@ -79,10 +95,10 @@ function collectExtraText(message) {
 function evaluateContentFilter(message, guildConfig) {
     if (guildConfig.contentFilterEnabled === false) return null;
 
-    let violation = checkMessage(message.content);
+    let violation = checkMessage(visibleText(message));
 
-    if (!violation && (message.attachments.size || message.stickers.size || message.embeds.length)) {
-        const extras = collectExtraText(message);
+    if (!violation && (message.attachments.size || message.stickers.size || message.embeds.length || message.messageSnapshots?.size)) {
+        const extras = [message, ...snapshotsOf(message)].map(collectExtraText).filter(Boolean).join(' ');
         if (extras) violation = checkMessage(extras);
     }
 
@@ -140,8 +156,9 @@ async function enforceContentFilter(message, violation, guildConfig) {
         return;
     }
 
-    const preview = message.content.slice(0, 50);
-    logger.info(`[MOD] Deleted message from ${message.author.tag}: "${preview}${message.content.length > 50 ? '…' : ''}" (Trigger: ${violation})`);
+    const text = visibleText(message);
+    const preview = text.slice(0, 50);
+    logger.info(`[MOD] Deleted message from ${message.author.tag}: "${preview}${text.length > 50 ? '…' : ''}" (Trigger: ${violation})`);
 
     if (violation === 'Racism/Slurs') {
         // Slurs get the public clapback, that's the house style.
@@ -210,15 +227,18 @@ async function blockLink(message, guildConfig, { notice, reason }) {
 }
 
 /**
- * How much one message counts toward the flood limit. Attachments, stickers
- * and custom emoji add weight, since five messages carrying ten images apiece
- * is a raid, not chat. One message is capped at half the limit: uncapped, a
+ * How much one message counts toward the flood limit. Attachments and stickers
+ * past the first add one each, and custom emoji add one per five, since five
+ * messages carrying ten images apiece is a raid, not chat. The first file and a
+ * stray emoji are free: when they doubled the weight, three quick lines with an
+ * emoji each, or three screenshots of a bug, got their author timed out. One message is capped at half the limit: uncapped, a
  * single post with three screenshots of a Lua error weighed 7 against a limit
  * of 5 and timed its author out on its own.
  */
 function messageWeight(message, maxMessages) {
     const customEmoji = (String(message.content || '').match(/<a?:\w+:\d+>/g) || []).length;
-    const raw = 1 + ((message.attachments?.size || 0) + (message.stickers?.size || 0)) * 2 + customEmoji;
+    const files = (message.attachments?.size || 0) + (message.stickers?.size || 0);
+    const raw = 1 + Math.max(0, files - 1) + Math.floor(customEmoji / 5);
     return Math.min(raw, Math.max(1, Math.floor(maxMessages / 2)));
 }
 
@@ -229,14 +249,16 @@ function isSpamExempt(message) {
 
 /** Invite and scam link checks. True when the message was removed. */
 async function runLinkChecks(message, guildConfig) {
+    const text = visibleText(message);
+
     // Invite links
-    if (AS.blockInvites && containsInvite(message.content)) {
+    if (AS.blockInvites && containsInvite(text)) {
         return blockLink(message, guildConfig, { notice: "posting invite links isn't allowed here.", reason: 'posted an invite link' });
     }
 
     // Phishing / scam domains (fake Nitro, Steam). Same handling as invites:
     // these are the links that actually compromise accounts.
-    if (containsScamDomain(message.content)) {
+    if (containsScamDomain(text)) {
         return blockLink(message, guildConfig, { notice: "that link looks like a phishing scam and isn't allowed here.", reason: 'posted a phishing/scam link' });
     }
     return false;
@@ -290,8 +312,9 @@ async function runAntiSpam(message, guildConfig) {
     // just slowly enough to stay under the rate limiter. Every copy goes, not
     // just the one that tripped it, since the earlier ones are the same scam.
     const ref = { channelId: message.channel.id, id: message.id };
-    if (recordAndCheckDuplicate(key, message.content, Date.now(), AS.maxDuplicates ?? 3, (AS.duplicateWindowSeconds ?? 30) * 1000, ref)) {
-        await deleteMessageRefs(message.guild, takeDuplicateRefs(key, message.content));
+    const text = visibleText(message);
+    if (recordAndCheckDuplicate(key, text, Date.now(), AS.maxDuplicates ?? 3, (AS.duplicateWindowSeconds ?? 30) * 1000, ref)) {
+        await deleteMessageRefs(message.guild, takeDuplicateRefs(key, text));
         resetRate(key);
         await applyAutoTimeout(message, 'duplicate message spam', timeoutMs, { announce: true });
         return true;

@@ -20,6 +20,10 @@ module.exports = {
 
     async execute(interaction) {
         const channel = interaction.options.getChannel('channel') || interaction.channel;
+        // A thread has no permissions of its own, it follows its channel.
+        if (channel.isThread?.()) {
+            return interaction.reply({ content: `Threads can't be locked on their own. Use \`/lock\` on <#${channel.parentId}> instead.`, flags: MessageFlags.Ephemeral });
+        }
         const reason = interaction.options.getString('reason');
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
@@ -43,6 +47,6 @@ module.exports = {
                 { name: 'Reason', value: reason || 'None', inline: true },
             ],
         });
-        return interaction.editReply(`🔒 Locked ${channel}, members can no longer send messages or post in its threads.`);
+        return interaction.editReply(`🔒 Locked ${channel}, members can no longer send messages or post in its threads. Staff roles that have their own Send Messages allow here keep it.`);
     },
 };

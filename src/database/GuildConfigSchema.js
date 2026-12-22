@@ -33,6 +33,17 @@ const lockedChannelSchema = new mongoose.Schema({
         SendMessagesInThreads: { type: Boolean, default: null },
         CreatePublicThreads: { type: Boolean, default: null },
     },
+    // The same for each role whose own allow /lock had to clear. Locks made
+    // before this existed have no list.
+    roles: {
+        type: [new mongoose.Schema({
+            roleId: { type: String, required: true },
+            SendMessages: { type: Boolean, default: null },
+            SendMessagesInThreads: { type: Boolean, default: null },
+            CreatePublicThreads: { type: Boolean, default: null },
+        }, { _id: false })],
+        default: undefined,
+    },
     lockedAt: { type: Date, default: Date.now },
 }, { _id: false });
 

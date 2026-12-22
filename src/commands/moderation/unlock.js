@@ -19,6 +19,10 @@ module.exports = {
 
     async execute(interaction) {
         const channel = interaction.options.getChannel('channel') || interaction.channel;
+        // A thread has no permissions of its own, it follows its channel.
+        if (channel.isThread?.()) {
+            return interaction.reply({ content: `Threads can't be unlocked on their own. Use \`/unlock\` on <#${channel.parentId}> instead.`, flags: MessageFlags.Ephemeral });
+        }
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
         let result;

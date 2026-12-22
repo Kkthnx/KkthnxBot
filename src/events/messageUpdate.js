@@ -25,11 +25,17 @@ module.exports = {
             // cached original that is easy to tell apart.
             if (!oldMessage.partial && oldMessage.content === newMessage.content) return;
 
+            // Pinning a message or starting a thread on it fires this as well. With
+            // an uncached original the check above can't tell, but Discord only
+            // stamps an edit time on a real edit. Without this, pinning an old
+            // post could delete it and warn its author.
+            if (oldMessage.partial && !newMessage.editedTimestamp) return;
+
             // Run the word filter and the link checks on the edit. Without this,
             // posting something clean and editing it into a slur or a scam link
             // walked straight past both. An uncached original (older than the
             // message cache, or from before a restart) is checked too, since we
-            // can't tell whether its content changed, and those are exactly the
+            // can't tell what the edit changed, and those are exactly the
             // old posts someone would edit to slip past the filter.
             if (!newMessage.partial && newMessage.author && typeof newMessage.content === 'string') {
                 const guildConfig = await getGuildConfig(newMessage.guild.id) || {};

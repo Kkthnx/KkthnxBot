@@ -6,7 +6,7 @@
  */
 
 const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags, InteractionContextType } = require('discord.js');
-const { tryRecordInfraction, RECORD_FAILED_NOTE } = require('../../utils/moderationManager');
+const { tryRecordInfraction, auditReason, RECORD_FAILED_NOTE } = require('../../utils/moderationManager');
 const { clearTempBan } = require('../../utils/tempBanManager');
 const { isSnowflake } = require('../../utils/snowflake');
 
@@ -41,7 +41,7 @@ module.exports = {
         }
 
         try {
-            await interaction.guild.members.unban(userId, `${interaction.user.tag}: ${reason}`);
+            await interaction.guild.members.unban(userId, auditReason(interaction.user.tag, reason));
         } catch (err) {
             return interaction.editReply({ content: `Failed to unban that user: ${err.message}` });
         }
