@@ -8,6 +8,7 @@
 // Embeds for the support layer's release commands. Kept apart from the
 // commands so the formatting can be tested without Discord or the network.
 
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { brandedEmbed, COLORS } = require('./brand');
 const { supportSettings } = require('./features');
 const { trimNotes } = require('./githubReleases');
@@ -76,4 +77,60 @@ function buildChangelogEmbed(releases, settings = supportSettings(), budget = LI
     return embed;
 }
 
-module.exports = { buildReleaseEmbed, buildFallbackEmbed, buildChangelogEmbed, releasesPage };
+// Long enough for the highlights. The rest is one button away on GitHub.
+const ANNOUNCE_NOTES_MAX = 1500;
+
+/**
+ * Release notes without what the announcement already says. The packager starts
+ * them with the addon name, a dated version heading and compare links, and a
+ * changelog file can hold older versions below the new one.
+ */
+function announcementNotes(body, tag) {
+    const kept = [];
+    for (const line of String(body || '').replace(/\r\n/g, '\n').split('\n')) {
+        const heading = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
+        if (!heading) {
+            if (!/^\[(?:Full Changelog|Previous Releases)\]\(/i.test(line)) kept.push(line.trimEnd());
+            continue;
+        }
+        const text = heading[2].replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+        const version = heading[1].length <= 2 && /\bv?(\d+\.\d+(?:\.\d+)?\S*)/i.exec(text);
+        if (version) {
+            if (version[1] !== tag.replace(/^v/i, '') && kept.some(l => l)) break;
+            continue;
+        }
+        if (heading[1].length === 1 && !kept.some(l => l)) continue; // the addon's name
+        const plain = text.replace(/\*\*/g, '');
+        kept.push(heading[1].length <= 2 ? `### ${plain}` : `**${plain}**`);
+    }
+    const notes = kept.join('\n')
+        .replace(/^(### .+|\*\*.+\*\*)\n\n+/gm, '$1\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+    if (notes.length <= ANNOUNCE_NOTES_MAX) return notes;
+    // A heading with nothing under it says nothing, so it goes with the cut.
+    const cut = trimNotes(notes, ANNOUNCE_NOTES_MAX).replace(/\n…$/, '').replace(/(?:\n+(?:### .+|\*\*[^\n]+\*\*))+$/, '');
+    return `${cut}\n\n*The full list is on GitHub.*`;
+}
+
+/** The post for a new release: what came out, what changed, and where to get it. */
+function buildReleaseAnnouncement(release, settings) {
+    const version = release.tag.replace(/^v/i, '');
+    const embed = brandedEmbed({ color: release.prerelease ? COLORS.hype : COLORS.primary, footer: settings.productName })
+        .setTitle(`${settings.productName} ${version}`)
+        .setURL(release.url || releasesPage(settings.repo))
+        .setDescription([
+            `A new ${release.prerelease ? '**beta**' : 'version'} for **WoW ${settings.label}** is available.`,
+            announcementNotes(release.body, release.tag),
+        ].filter(Boolean).join('\n\n'));
+    if (unixTime(release.publishedAt)) embed.setTimestamp(release.publishedAt);
+
+    const link = (label, url) => new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel(label).setURL(url);
+    const row = new ActionRowBuilder().addComponents(
+        link('Download on CurseForge', settings.curseforgeUrl),
+        link('View on GitHub', release.url || releasesPage(settings.repo)),
+    );
+    return { embeds: [embed], components: [row] };
+}
+
+module.exports = { buildReleaseAnnouncement, announcementNotes, buildReleaseEmbed, buildFallbackEmbed, buildChangelogEmbed, releasesPage };

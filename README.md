@@ -9,7 +9,7 @@ Built on Discord.js v14 and Node.js, stored in MongoDB, and run under a sharding
 **Support**
 - KkthnxUI (Retail) and KkthnxUI Forever are treated as two addons, each with its own repository, versions and CurseForge page.
 - `/version` and `/download` show the latest release of each game with CurseForge, GitHub and direct zip links. `/changelog` shows recent release notes. All three take a `game` option.
-- New GitHub releases of both addons post in the changelog channel by themselves, pinging the opt-in Release Pings, Forever Pings or Beta Pings role.
+- New releases of both addons are announced by themselves, with the version, the highlights, and CurseForge and GitHub buttons. A pushed tag counts, since the addon repositories turn it into a release. The channel is `releaseChannelId` in `config.json`, or `CHANGELOG_CHANNEL_ID`. The post pings the opt-in Release Pings, Forever Pings or Beta Pings role.
 - `/faq` posts answers saved with `/tag`, so staff edit them without a redeploy. `/install` shows the steps for Retail, Forever or both, with the right game folder for each. A tag named `install`, `install-retail` or `install-forever` replaces the built-in text.
 - Long Lua error pastes in the support channels move into a thread with a short preview left behind. Errors from other addons are flagged, and staff link known fixes to error text with `/luafix`.
 - Plain questions in the support channels that clearly match an FAQ entry get that answer, and messages that read like a bug report get the Report a bug button. It stays quiet when unsure, never answers staff, and replies to each member at most once every ten minutes. Someone who mentions an older version is told the latest one for their game first.

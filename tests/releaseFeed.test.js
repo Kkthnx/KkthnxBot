@@ -21,7 +21,7 @@ jest.mock('../src/utils/scheduler', () => ({ startPolling: jest.fn(() => 'handle
 const BotState = require('../src/database/BotStateSchema');
 const { getRecentReleases } = require('../src/utils/githubReleases');
 const { startPolling } = require('../src/utils/scheduler');
-const { pickNewReleases, buildReleasePost, runReleaseFeed, startReleaseFeed } = require('../src/utils/releaseFeed');
+const { pickNewReleases, buildReleasePost, runReleaseFeed, startReleaseFeed, feedSettings } = require('../src/utils/releaseFeed');
 
 const rel = (tag, prerelease = false) => ({ tag, name: tag, url: null, body: `notes ${tag}`, publishedAt: null, prerelease, zipUrl: null });
 const ENV = { CHANGELOG_CHANNEL_ID: 'chan', RELEASE_PING_ROLE_ID: 'rel', BETA_PING_ROLE_ID: 'beta' };
@@ -88,6 +88,46 @@ describe('buildReleasePost', () => {
     });
 });
 
+describe('the announcement', () => {
+    const { supportSettings } = require('../src/utils/features');
+    const { announcementNotes } = require('../src/utils/supportReplies');
+    const post = (key, over) => {
+        const p = buildReleasePost({ ...rel('1.1.24'), url: 'https://github.com/o/r/releases/tag/1.1.24', ...over }, {}, supportSettings({}, key));
+        return { embed: p.embeds[0].toJSON(), buttons: p.components[0].toJSON().components };
+    };
+
+    test('names the addon, game and version, and links both sites', () => {
+        const { embed, buttons } = post('forever', { publishedAt: new Date('2026-12-20T10:00:00Z') });
+        expect(embed.title).toBe('KkthnxUI Forever 1.1.24');
+        expect(embed.description).toMatch(/^A new version for \*\*WoW Forever\*\*/);
+        expect(embed.timestamp).toBe('2026-12-20T10:00:00.000Z');
+        expect(buttons.map(b => b.url)).toEqual(['https://www.curseforge.com/wow/addons/kkthnxui-forever', 'https://github.com/o/r/releases/tag/1.1.24']);
+        expect(post('retail').buttons[0].url).toBe('https://www.curseforge.com/wow/addons/kkthnxui');
+    });
+
+    test('a beta says so, and a release without notes or page still posts', () => {
+        const { embed, buttons } = post('retail', { prerelease: true, body: '', url: null });
+        expect(embed.description).toBe('A new **beta** for **WoW Retail** is available.');
+        expect(buttons[1].url).toBe('https://github.com/Kkthnx-Wow/KkthnxUI/releases');
+    });
+
+    test('packager headings and links are dropped', () => {
+        const body = '# KkthnxUI\r\n\r\n## [11.1.1](https://github.com/x/tree/11.1.1) (2026-12-20)\r\n[Full Changelog](https://a) [Previous Releases](https://b)\r\n\r\n- Fix bags  \r\n- Fix chat';
+        expect(announcementNotes(body, '11.1.1')).toBe('- Fix bags\n- Fix chat');
+    });
+
+    test('a changelog file shows only the new version', () => {
+        const body = '# KkthnxUI 1.1.24\n\nRestart the game.\n\n## New\n\n### Bags\n\n- Search\n\n# KkthnxUI 1.1.23\n\n- Old';
+        expect(announcementNotes(body, '1.1.24')).toBe('Restart the game.\n\n### New\n**Bags**\n- Search');
+    });
+
+    test('long notes are cut at a line and point to GitHub', () => {
+        const notes = announcementNotes(`## New\n${'- A change with a few words in it\n'.repeat(500)}`, '1');
+        expect(notes.length).toBeLessThan(1600);
+        expect(notes).toMatch(/words in it\n\n\*The full list is on GitHub\.\*$/);
+    });
+});
+
 describe('runReleaseFeed', () => {
     test('first run records the newest tag without posting', async () => {
         const { client, channel } = fakeClient();
@@ -142,7 +182,7 @@ describe('two addons in one feed', () => {
         await runReleaseFeed(client, ENV);
         expect(channel.send).toHaveBeenCalledTimes(1);
         const post = channel.send.mock.calls[0][0];
-        expect(post.embeds[0].toJSON().title).toBe('KkthnxUI Forever 1.1.24 changelog');
+        expect(post.embeds[0].toJSON().title).toBe('KkthnxUI Forever 1.1.24');
         expect(post.content).toBeUndefined();
         expect(BotState.findOneAndUpdate).toHaveBeenCalledWith({ guildId: 'g1' }, { 'releaseTags.forever': '1.1.24' }, { upsert: true });
     });
@@ -191,9 +231,14 @@ describe('two addons in one feed', () => {
 });
 
 describe('startReleaseFeed', () => {
-    test('stays off without a channel', () => {
-        expect(startReleaseFeed({}, {})).toBeNull();
+    test('can be turned off', () => {
+        expect(startReleaseFeed({}, { CHANGELOG_CHANNEL_ID: 'off' })).toBeNull();
         expect(startPolling).not.toHaveBeenCalled();
+    });
+    test('without a setting it uses the channel from config.json', () => {
+        expect(startReleaseFeed({}, {})).toBe('handle');
+        expect(feedSettings({}).channelId).toBe('889546292685049856');
+        expect(feedSettings({ CHANGELOG_CHANNEL_ID: '5' }).channelId).toBe('5');
     });
     test('starts polling when a channel is set', () => {
         expect(startReleaseFeed({}, ENV)).toBe('handle');

@@ -9,6 +9,7 @@
             "timeoutMinutes": 5
         }
     },
+    "releaseChannelId": "889546292685049856",
     "tuning": {
         "guildConfigCacheTtlMs": 600000,
         "giveawayCheckMs": 30000,

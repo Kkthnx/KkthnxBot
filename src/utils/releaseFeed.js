@@ -5,8 +5,8 @@
  * prohibited. See the LICENSE file for full terms.
  */
 
-// Mirrors new GitHub releases of every supported addon into the changelog
-// channel. A full release pings that addon's release role and a prerelease
+// Announces new GitHub releases of every supported addon in the release
+// channel. Both addon repositories turn a pushed tag into a release themselves. A full release pings that addon's release role and a prerelease
 // pings the Beta Pings role, each only when that role is configured. The last
 // posted tag of each addon is kept in BotState so a restart never posts a
 // release twice.
@@ -14,18 +14,20 @@
 const BotState = require('../database/BotStateSchema');
 const { allSupportSettings, DEFAULT_PRODUCT } = require('./features');
 const { getRecentReleases } = require('./githubReleases');
-const { buildChangelogEmbed } = require('./supportReplies');
+const { buildReleaseAnnouncement } = require('./supportReplies');
 const { missingPermissions, describeMissing } = require('./channelAccess');
 const { startPolling } = require('./scheduler');
 const logger = require('./logger');
+const { releaseChannelId } = require('../../config.json');
 
 const POLL_INTERVAL_MS = 15 * 60 * 1000;
 const FIRST_POLL_DELAY_MS = 30 * 1000;
 const LOOKBACK = 5;
 
 function feedSettings(env = process.env) {
+    const channelId = (env.CHANGELOG_CHANNEL_ID || '').trim() || releaseChannelId;
     return {
-        channelId: (env.CHANGELOG_CHANNEL_ID || '').trim(),
+        channelId: channelId.toLowerCase() === 'off' ? '' : channelId,
         betaRoleId: (env.BETA_PING_ROLE_ID || '').trim(),
     };
 }
@@ -58,7 +60,7 @@ function buildReleasePost(release, feed, settings) {
     const roleId = release.prerelease ? feed.betaRoleId : settings.releaseRoleId;
     return {
         content: roleId ? `<@&${roleId}>` : undefined,
-        embeds: [buildChangelogEmbed([release], settings)],
+        ...buildReleaseAnnouncement(release, settings),
         allowedMentions: { parse: [], roles: roleId ? [roleId] : [] },
     };
 }
@@ -133,10 +135,10 @@ async function postNewReleases({ channel, guildId, feed, settings, lastTag, last
     }
 }
 
-/** Starts the poller when a changelog channel is set. */
+/** Starts the poller, unless it is turned off. */
 function startReleaseFeed(client, env = process.env) {
     if (!feedSettings(env).channelId) {
-        logger.info('[RELEASES] CHANGELOG_CHANNEL_ID not set, release feed is off.');
+        logger.info('[RELEASES] CHANGELOG_CHANNEL_ID is off, so no releases are announced.');
         return null;
     }
     return startPolling({
