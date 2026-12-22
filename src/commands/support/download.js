@@ -6,12 +6,13 @@
  */
 
 const { SlashCommandBuilder, InteractionContextType } = require('discord.js');
-const { replyWithLatest } = require('./version');
+const { replyWithLatest, gameOption } = require('./version');
 
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('download')
         .setDescription('Get the download links for the current KkthnxUI release')
-        .setContexts(InteractionContextType.Guild),
+        .setContexts(InteractionContextType.Guild)
+        .addStringOption(gameOption),
     execute: replyWithLatest,
 };

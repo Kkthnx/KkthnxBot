@@ -42,4 +42,10 @@ async function getIssueState(repo, number) {
     return { state: issue.state, stateReason: issue.state_reason || null };
 }
 
-module.exports = { hasToken, createIssue, getIssueState };
+/** Whether the token can see a repository and whether it takes issues. */
+async function getRepoAccess(repo) {
+    const r = await request(`/repos/${repo}`);
+    return { hasIssues: r.has_issues !== false, archived: Boolean(r.archived) };
+}
+
+module.exports = { hasToken, createIssue, getIssueState, getRepoAccess };

@@ -19,9 +19,13 @@ const botStateSchema = new mongoose.Schema({
     // commands registers right away instead of waiting out the interval.
     lastCommandHash: { type: String, default: null },
 
-    // Tag of the last KkthnxUI release posted to the changelog channel, so a
-    // restart never posts it again.
+    // Tag of the last KkthnxUI (Retail) release posted to the changelog
+    // channel, so a restart never posts it again. The other addons keep theirs
+    // in releaseTags, by product key.
     lastReleaseTag: { type: String, default: null },
+    releaseTags: { type: Map, of: String, default: undefined },
+    // When that release was published, by product key, Retail included.
+    releaseDates: { type: Map, of: Date, default: undefined },
 
     // Last ticket and bug report numbers handed out, so numbers never repeat.
     ticketSeq: { type: Number, default: 0 },

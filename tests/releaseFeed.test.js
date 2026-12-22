@@ -40,6 +40,14 @@ function fakeClient({ canSend = true } = {}) {
 
 beforeEach(() => jest.clearAllMocks());
 
+const RETAIL = 'Kkthnx-Wow/KkthnxUI';
+const FOREVER = 'Kkthnx-Wow/KkthnxUI-Forever';
+const serve = byRepo => getRecentReleases.mockImplementation(async repo => {
+    const list = byRepo[repo] || [];
+    if (list instanceof Error) throw list;
+    return list;
+});
+
 describe('pickNewReleases', () => {
     const list = [rel('3'), rel('2'), rel('1')];
 
@@ -62,8 +70,8 @@ describe('pickNewReleases', () => {
 });
 
 describe('buildReleasePost', () => {
-    const feed = { releaseRoleId: 'rel', betaRoleId: 'beta' };
-    const settings = { repo: 'o/r', curseforgeUrl: 'https://cf', productName: 'KkthnxUI' };
+    const feed = { betaRoleId: 'beta' };
+    const settings = { repo: 'o/r', curseforgeUrl: 'https://cf', productName: 'KkthnxUI', releaseRoleId: 'rel' };
 
     test('full release pings only the release role', () => {
         const p = buildReleasePost(rel('2'), feed, settings);
@@ -74,7 +82,7 @@ describe('buildReleasePost', () => {
         expect(buildReleasePost(rel('2-beta', true), feed, settings).allowedMentions.roles).toEqual(['beta']);
     });
     test('no role set means no ping at all', () => {
-        const p = buildReleasePost(rel('2'), {}, settings);
+        const p = buildReleasePost(rel('2'), {}, { ...settings, releaseRoleId: '' });
         expect(p.content).toBeUndefined();
         expect(p.allowedMentions.roles).toEqual([]);
     });
@@ -83,7 +91,7 @@ describe('buildReleasePost', () => {
 describe('runReleaseFeed', () => {
     test('first run records the newest tag without posting', async () => {
         const { client, channel } = fakeClient();
-        getRecentReleases.mockResolvedValue([rel('3'), rel('2')]);
+        serve({ [RETAIL]: [rel('3'), rel('2')] });
         BotState.findOne.mockReturnValue(lean(null));
         await runReleaseFeed(client, ENV);
         expect(channel.send).not.toHaveBeenCalled();
@@ -92,7 +100,7 @@ describe('runReleaseFeed', () => {
 
     test('posts new releases in order and saves each tag', async () => {
         const { client, channel } = fakeClient();
-        getRecentReleases.mockResolvedValue([rel('3'), rel('2'), rel('1')]);
+        serve({ [RETAIL]: [rel('3'), rel('2'), rel('1')] });
         BotState.findOne.mockReturnValue(lean({ lastReleaseTag: '1' }));
         await runReleaseFeed(client, ENV);
         expect(channel.send).toHaveBeenCalledTimes(2);
@@ -103,7 +111,7 @@ describe('runReleaseFeed', () => {
     test('a failed send keeps the earlier tag so the rest retry next tick', async () => {
         const { client, channel } = fakeClient();
         channel.send.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('boom'));
-        getRecentReleases.mockResolvedValue([rel('3'), rel('2'), rel('1')]);
+        serve({ [RETAIL]: [rel('3'), rel('2'), rel('1')] });
         BotState.findOne.mockReturnValue(lean({ lastReleaseTag: '1' }));
         await expect(runReleaseFeed(client, ENV)).rejects.toThrow('boom');
         expect(BotState.findOneAndUpdate.mock.calls.map(c => c[1].lastReleaseTag)).toEqual(['2']);
@@ -111,7 +119,7 @@ describe('runReleaseFeed', () => {
 
     test('missing permission posts nothing and keeps the saved tag', async () => {
         const { client, channel } = fakeClient({ canSend: false });
-        getRecentReleases.mockResolvedValue([rel('2'), rel('1')]);
+        serve({ [RETAIL]: [rel('2'), rel('1')] });
         BotState.findOne.mockReturnValue(lean({ lastReleaseTag: '1' }));
         await runReleaseFeed(client, ENV);
         expect(channel.send).not.toHaveBeenCalled();
@@ -121,6 +129,64 @@ describe('runReleaseFeed', () => {
     test('channel on another shard is a quiet no-op', async () => {
         await runReleaseFeed({ channels: { cache: new Map() } }, ENV);
         expect(getRecentReleases).not.toHaveBeenCalled();
+    });
+});
+
+describe('two addons in one feed', () => {
+    const at = (tag, day) => ({ ...rel(tag), publishedAt: new Date(Date.UTC(2026, 11, day)) });
+
+    test('a Forever release posts by itself, without the Retail ping', async () => {
+        const { client, channel } = fakeClient();
+        serve({ [RETAIL]: [rel('11.1.1')], [FOREVER]: [rel('1.1.24'), rel('1.1.23')] });
+        BotState.findOne.mockReturnValue(lean({ lastReleaseTag: '11.1.1', releaseTags: { forever: '1.1.23' } }));
+        await runReleaseFeed(client, ENV);
+        expect(channel.send).toHaveBeenCalledTimes(1);
+        const post = channel.send.mock.calls[0][0];
+        expect(post.embeds[0].toJSON().title).toBe('KkthnxUI Forever 1.1.24 changelog');
+        expect(post.content).toBeUndefined();
+        expect(BotState.findOneAndUpdate).toHaveBeenCalledWith({ guildId: 'g1' }, { 'releaseTags.forever': '1.1.24' }, { upsert: true });
+    });
+
+    test('its own role is pinged when set', async () => {
+        const { client, channel } = fakeClient();
+        serve({ [FOREVER]: [rel('1.1.24'), rel('1.1.23')] });
+        BotState.findOne.mockReturnValue(lean({ releaseTags: { forever: '1.1.23' } }));
+        await runReleaseFeed(client, { ...ENV, FOREVER_RELEASE_PING_ROLE_ID: 'fr' });
+        expect(channel.send.mock.calls[0][0].content).toBe('<@&fr>');
+    });
+
+    test('upgrading a Retail-only feed adopts Forever without posting its history', async () => {
+        const { client, channel } = fakeClient();
+        serve({ [RETAIL]: [rel('11.1.1')], [FOREVER]: [rel('1.1.24'), rel('1.1.23')] });
+        BotState.findOne.mockReturnValue(lean({ lastReleaseTag: '11.1.1' }));
+        await runReleaseFeed(client, ENV);
+        expect(channel.send).not.toHaveBeenCalled();
+        expect(BotState.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    test('one repository failing does not hold back the other', async () => {
+        const { client, channel } = fakeClient();
+        serve({ [RETAIL]: new Error('GitHub API 503'), [FOREVER]: [rel('1.1.24'), rel('1.1.23')] });
+        BotState.findOne.mockReturnValue(lean({ lastReleaseTag: '11.1.1', releaseTags: { forever: '1.1.23' } }));
+        await expect(runReleaseFeed(client, ENV)).rejects.toThrow('503');
+        expect(channel.send).toHaveBeenCalledTimes(1);
+    });
+
+    test('deleting the newest release never announces the one before again', () => {
+        expect(pickNewReleases([at('11.1.1', 1)], '11.1.2', new Date(Date.UTC(2026, 11, 5)))).toEqual([]);
+    });
+
+    test('a draft published late is announced although it sits lower in the list', () => {
+        const list = [at('3', 10), at('2.1', 12), at('2', 1)];
+        expect(pickNewReleases(list, '3', new Date(Date.UTC(2026, 11, 10))).map(r => r.tag)).toEqual(['2.1']);
+    });
+
+    test('the update for tag and date is valid for the real schema', () => {
+        const Real = jest.requireActual('../src/database/BotStateSchema');
+        const q = Real.findOneAndUpdate({ guildId: 'g' }, { 'releaseTags.forever': '1.1.24', 'releaseDates.forever': '2026-12-22T00:00:00Z' });
+        q._castUpdate ? q._update = q._castUpdate(q._update, false) : null;
+        expect(q.getUpdate().$set['releaseTags.forever']).toBe('1.1.24');
+        expect(q.getUpdate().$set['releaseDates.forever']).toBeInstanceOf(Date);
     });
 });
 

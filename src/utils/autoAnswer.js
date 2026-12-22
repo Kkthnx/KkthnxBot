@@ -14,8 +14,7 @@ const { ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits, Chann
 const Tag = require('../database/TagSchema');
 const Unanswered = require('../database/UnansweredSchema');
 const { isSnowflake } = require('./snowflake');
-const { supportSettings } = require('./features');
-const { getLatestRelease } = require('./githubReleases');
+const { parseVersion, compareVersions, inVersionLine, latestReleases } = require('./addonVersions');
 const logger = require('./logger');
 
 const BUG_START_ID = 'bug:start'; // bugReportManager ID.start, kept literal to avoid a require cycle
@@ -39,7 +38,9 @@ kkthnxui kkthnx ui addon addons hi hey hello thanks thank`.split(/\s+/));
 // Phrases that read as "something is broken", not as small talk.
 const BUG_RE = new RegExp([
     String.raw`\bfound (?:a|another) bug\b`,
-    String.raw`\b(?:is|it'?s|seems?|looks?) (?:bugged|broken|glitched)\b`,
+    String.raw`\b(?:is|are|got|it'?s|seems?|looks?) (?:bugged|broken|glitched)\b`,
+    // "broke" alone is also "out of money".
+    String.raw`\bbroke (?:after|since|when|with|on|in|again|my|the)\b`,
     String.raw`\bbug(?:ged)? (?:with|in|when|where)\b`,
     String.raw`\b(?:not|isn'?t|aren'?t|stopped|stop) working\b`,
     String.raw`\b(?:doesn'?t|does not|don'?t|won'?t|will not) (?:work|load|show|appear|update|save)\b`,
@@ -48,23 +49,36 @@ const BUG_RE = new RegExp([
 ].join('|'), 'i');
 
 const HOW_WHERE_RE = /^(?:how|where)\b/i;
-const QUESTION_START_RE =/^(?:how|where|what|why|is there|can i|can you|does|do i|do you|anyone know|any way)\b/i;
+// "hey, how do i..." is as much a question as "how do i...".
+const GREETING_RE = /^(?:(?:hi|hey|hello|yo|sup|guys|all|there|everyone|quick question)\b[\s,.!:]*)+/i;
+const QUESTION_START_RE = /^(?:how|where|what|why|is there|can i|can you|does|do i|do you|anyone know|any way)\b/i;
 
 // ---------------------------------------------------------------------------
 // Pure helpers
 // ---------------------------------------------------------------------------
 
-/** Folds "frames"/"frame", "settings"/"setting", "saved"/"save" together. */
+/** Phones type curly apostrophes, and the patterns here are written with straight ones. */
+function straighten(text) {
+    return String(text || '').replace(/[\u2018\u2019]/g, "'");
+}
+
+/** The message without its opening greeting. */
+function opening(text) {
+    return String(text || '').trim().replace(GREETING_RE, '');
+}
+
+/** Folds "frames"/"frame", "moving"/"move", "installed"/"install" together. */
 function stem(word) {
     let w = word.length > 3 ? word.replace(/([^s])s$/, '$1') : word;
     if (w.endsWith('ing') && w.length > 5) w = w.slice(0, -3);
-    else if (w.endsWith('ed') && w.length > 4) w = w.slice(0, -1);
-    return w;
+    else if (w.endsWith('ed') && w.length > 4) w = w.slice(0, -2);
+    // "moving" is left as "mov", so "move" has to lose its e as well.
+    return w.length > 3 ? w.replace(/e$/, '') : w;
 }
 
 /** Lowercase meaningful words, with simple plural and tense endings trimmed. */
 function tokens(text) {
-    const words = String(text || '')
+    const words = straighten(text)
         .toLowerCase()
         .replace(/<[@#&!:a-z0-9_]+>/g, ' ') // mentions, channels, custom emoji
         .replace(/`[^`]*`/g, m => m.replace(/[/`]/g, ' ')) // keep words inside code, drop the ticks
@@ -78,19 +92,28 @@ function tokens(text) {
     return out;
 }
 
-/** The question a tag answers: its name plus its first line. */
+const TAG_QUESTION_MAX = 150;
+
+/**
+ * The question a tag answers: its name plus its opening line or question. An
+ * entry typed into /tag create is one long line, and matching on all of it
+ * gave the install steps to anyone who said "game", "world" and "folder". So
+ * without a clear question at the front, only the name counts.
+ */
 function tagQuestion(tag) {
-    const firstLine = String(tag.content || '').split('\n')[0].replace(/\*\*/g, '');
-    return `${tag.name.replace(/[-_]/g, ' ')} ${firstLine}`;
+    const content = String(tag.content || '').trim();
+    const m = /^\*\*(.+?)\*\*/.exec(content) || /^([^\n?]*\?)/.exec(content) || /^([^\n]+)\n/.exec(content);
+    const question = m && m[1].length <= TAG_QUESTION_MAX ? m[1].replace(/\*\*/g, '') : '';
+    return `${tag.name.replace(/[-_]/g, ' ')} ${question}`;
 }
 
 function looksLikeQuestion(text) {
-    const t = String(text || '').trim();
+    const t = opening(text);
     return t.includes('?') || QUESTION_START_RE.test(t);
 }
 
 function looksLikeBug(text) {
-    return BUG_RE.test(String(text || ''));
+    return BUG_RE.test(straighten(text));
 }
 
 /**
@@ -113,7 +136,7 @@ function matchTag(text, tags) {
         // belongs to that entry, so "how do I update my discord?" stays quiet.
         const nameWords = tokens(tag.name.replace(/[-_]/g, ' '));
         if (hits < MIN_TAG_HITS && words.size <= SHORT_QUESTION_WORDS && nameWords.size === 1
-            && HOW_WHERE_RE.test(String(text).trim())
+            && HOW_WHERE_RE.test(opening(text))
             && [...nameWords].every(w => words.has(w))
             && [...words].every(w => q.has(w))) {
             hits = MIN_TAG_HITS;
@@ -150,34 +173,50 @@ function decide(text, tags) {
 // The message has to name the addon, so a WoW patch number ("on 12.0.7")
 // never reads as a KkthnxUI version.
 const ADDON_NAMED_RE = /\bkkthnx\s*ui\b|\bkkthnx\b|\b(?:ui|addon) version\b|\bversion of (?:the )?(?:ui|addon)\b/i;
-// Retail and Forever share one package and one version. Other editions are
-// not supported, so a version next to their name is not ours to judge.
+// Other editions are not supported, so a version next to their name is not
+// ours to judge.
 const OTHER_EDITION_RE = /\bclassic\b|\bera\b|\bcata\b|\bmists\b|\bmop\b|\bwrath\b|\btbc\b/i;
 const VERSION_RE = /\bv?(\d{1,3})\.(\d{1,3})(?:\.(\d{1,4}))?\b/g;
 
-function parseVersion(text) {
-    const m = /^v?(\d{1,3})\.(\d{1,3})(?:\.(\d{1,4}))?/.exec(String(text || '').trim());
-    return m ? [Number(m[1]), Number(m[2]), Number(m[3] || 0)] : null;
-}
-
-function compareVersions(a, b) {
-    for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] - b[i];
-    return 0;
-}
+// A number right after one of these is the WoW patch, unless the addon's own
+// name comes first, as in "KkthnxUI Forever 1.1.20".
+const GAME_NUMBER_RE = /\b(?:retail|patch|wow|forever|game|client)\s+(?:version\s+)?$/i;
+const ADDON_NUMBER_RE = /\bkkthnx(?:\s*ui)?\s+(?:retail|forever)\s+(?:version\s+)?$/i;
 
 /**
- * The older KkthnxUI version a message says the member is on, or null. Only
- * versions in the current major line or the one before count, so a stray
- * number like "2.5" never triggers it.
+ * The older version a message says the member is on, or null. Only versions in
+ * the addon's current major line or the one before count, so a stray number
+ * like "2.5" never triggers it. A low-numbered line such as Forever's 1.x also
+ * needs all three parts, because "1.1" can be a scale or a font size.
+ * Someone who also names the current version is comparing the two ("broke in
+ * 11.1.1, 11.1.0 was fine") and has already updated.
  */
 function outdatedVersionIn(text, latestTag) {
     const t = String(text || '');
     const latest = parseVersion(latestTag);
     if (!latest || !ADDON_NAMED_RE.test(t) || OTHER_EDITION_RE.test(t)) return null;
+    let old = null;
     for (const m of t.matchAll(VERSION_RE)) {
+        const before = t.slice(0, m.index);
+        if (GAME_NUMBER_RE.test(before) && !ADDON_NUMBER_RE.test(before)) continue;
         const v = [Number(m[1]), Number(m[2]), Number(m[3] || 0)];
-        if (v[0] < latest[0] - 1 || v[0] > latest[0]) continue;
-        if (compareVersions(v, latest) < 0) return m[0].replace(/^v/i, '');
+        if (!inVersionLine(v, latest) || (latest[0] < 10 && m[3] === undefined)) continue;
+        const order = compareVersions(v, latest);
+        if (order === 0) return null;
+        if (order < 0) old ||= m[0].replace(/^v/i, '');
+    }
+    return old;
+}
+
+/** The addon a message is on an old version of, judged against each release line. */
+function findOutdated(text, latests) {
+    const t = String(text || '');
+    // The game someone names goes first. The other is still tried, because
+    // "takes forever to load" names no game.
+    const names = l => new RegExp(`\\b${l.settings.label}\\b`, 'i').test(t);
+    for (const l of [...latests].sort((a, b) => names(b) - names(a))) {
+        const mentioned = outdatedVersionIn(t, l.release.tag);
+        if (mentioned) return { mentioned, latest: l.release, settings: l.settings };
     }
     return null;
 }
@@ -272,7 +311,7 @@ function buildFaqReply(tag, askerId) {
 function buildVersionReply(mentioned, latest, settings) {
     const when = latest.publishedAt ? ` (released <t:${Math.floor(latest.publishedAt.getTime() / 1000)}:R>)` : '';
     const lines = [
-        `You mentioned KkthnxUI **${mentioned}**. The latest is **${latest.tag.replace(/^v/i, '')}**${when}.`,
+        `You mentioned ${settings.productName} **${mentioned}**. The latest is **${latest.tag.replace(/^v/i, '')}**${when}.`,
         'Please update first, a lot of problems are already fixed in newer versions.',
         `Download: ${latest.url || settings.curseforgeUrl}`,
         '-# Automatic reply. Use /changelog to see what changed.',
@@ -313,10 +352,8 @@ async function handleAutoAnswer(message, env = process.env) {
     // An outdated version comes first: updating is the answer to most problems
     // someone describes while on an old build.
     if (text.length <= MAX_LENGTH && mightNameVersion(text)) {
-        const settings = supportSettings(env);
-        const latest = await getLatestRelease(settings.repo).catch(() => null);
-        const mentioned = latest && outdatedVersionIn(text, latest.tag);
-        if (mentioned) action = { kind: 'version', mentioned, latest, settings };
+        const outdated = findOutdated(text, await latestReleases(env));
+        if (outdated) action = { kind: 'version', ...outdated };
     }
     const tags = await guildTags(message.guild.id);
     if (!action) action = decide(text, tags);
@@ -414,6 +451,6 @@ function _reset() {
 module.exports = {
     tokens, tagQuestion, looksLikeQuestion, looksLikeBug, matchTag, decide, channelIds,
     allowed, remember, buildFaqReply, buildBugReply, buildVersionReply, handleAutoAnswer, _reset,
-    parseVersion, compareVersions, outdatedVersionIn, mightNameVersion,
+    parseVersion, compareVersions, outdatedVersionIn, findOutdated, mightNameVersion,
     FEEDBACK_PREFIX, feedbackId, parseFeedbackId, handleAnswerFeedback, logUnanswered,
 };

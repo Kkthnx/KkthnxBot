@@ -7,14 +7,16 @@ Built on Discord.js v14 and Node.js, stored in MongoDB, and run under a sharding
 ## What it does
 
 **Support**
-- `/version` and `/download` show the latest KkthnxUI release with CurseForge, GitHub and direct zip links. `/changelog` shows recent release notes.
-- New GitHub releases post in the changelog channel by themselves, pinging the opt-in Release Pings or Beta Pings role.
+- KkthnxUI (Retail) and KkthnxUI Forever are treated as two addons, each with its own repository, versions and CurseForge page.
+- `/version` and `/download` show the latest release of each game with CurseForge, GitHub and direct zip links. `/changelog` shows recent release notes. All three take a `game` option.
+- New GitHub releases of both addons post in the changelog channel by themselves, pinging the opt-in Release Pings, Forever Pings or Beta Pings role.
 - `/faq` and `/install` post answers saved with `/tag`, so staff edit them without a redeploy.
 - Long Lua error pastes in the support channels move into a thread with a short preview left behind. Errors from other addons are flagged, and staff link known fixes to error text with `/luafix`.
-- Plain questions in the support channels that clearly match an FAQ entry get that answer, and messages that read like a bug report get the Report a bug button. It stays quiet when unsure, never answers staff, and replies to each member at most once every ten minutes. Someone who mentions an older KkthnxUI version is told the latest one first.
+- Plain questions in the support channels that clearly match an FAQ entry get that answer, and messages that read like a bug report get the Report a bug button. It stays quiet when unsure, never answers staff, and replies to each member at most once every ten minutes. Someone who mentions an older version is told the latest one for their game first.
 - FAQ answers carry Helped and Not it buttons. Questions the FAQ missed go to the mod-log in a weekly digest, and `/tag unanswered` shows them any time, so the FAQ grows from real questions.
 - A ticket panel with Bug, Install, Profile and Question buttons. Each ticket is a private channel, and closing saves a transcript before the channel is deleted. Staff press Claim so everyone can see who is handling it. A ticket with no reply for three days gets a warning, then closes itself a day later with a transcript. The member gets a copy of the transcript by DM, staff can bring someone else in with `/ticket add`, and a ticket closes on its own when its member leaves the server.
-- A bug report wizard. It collects flavor, versions, what happened, steps, what the player was doing, the Lua error and a screenshot, then opens a tagged forum post. Wowhead links in the report are listed as game context, and the KkthnxUI module the Lua error points at is named on the post and the issue. The bot only reads the pasted links and never contacts Wowhead. Open reports that look similar, or that share a quest, item or error line, are shown first, so members can add to an existing report instead of filing a duplicate. A GitHub issue draft waits in the staff review channel, listing open reports that hit the same error line or name the same quest or item, until a Developer or Moderator approves it. When the issue closes, the post is retagged Fixed or Closed and the reporter is told.
+- A report made with the addon's own form (`/kkbug` in game) can be pasted into a support channel and filed with one button. Pastes that Discord turns into a `message.txt` work too.
+- A bug report wizard. It collects game, versions, what happened, steps, what the player was doing, the Lua error and a screenshot, then opens a tagged forum post. Wowhead links in the report are listed as game context, and the KkthnxUI module the Lua error points at is named on the post and the issue. The bot only reads the pasted links and never contacts Wowhead. Open reports that look similar, or that share a quest, item or error line, are shown first, so members can add to an existing report instead of filing a duplicate. A GitHub issue draft waits in the staff review channel, listing open reports that hit the same error line or name the same quest or item, until a Developer or Moderator approves it. The issue goes to the repository of the reported game. When the version belongs to the other addon, the draft offers to move it. When the issue closes, the post is retagged Fixed or Closed and the reporter is told.
 
 **Moderation**
 - `/warn`, `/timeout`, `/kick`, `/ban` (permanent or timed), `/massban`, `/unban`, `/purge`, `/lock`, `/slowmode`, and a per-member infraction history.
@@ -58,7 +60,7 @@ Run these as someone with Manage Server.
 
 1. `/settings set modLogChannelId <id>` for infractions, tickets, appeals and the audit log.
 2. Make `bug-reports` a forum channel with the tags Retail, Forever, New, Needs Info, Filed, Fixed and Closed. Members should be able to reply in posts but not create them, so every report goes through the wizard.
-3. Fill in the ticket, bug and changelog IDs in `.env`, then restart.
+3. Fill in the ticket, bug and changelog IDs in `.env`, then restart. `/bug check` lists anything still missing between a report and GitHub, for each game.
 4. `/ticket panel` in `create-ticket`, and `/bug panel` to pin the Report a bug post in the forum.
 5. `/tag create name:install` with the install steps, plus any FAQ entries.
 6. `/roles preset pack:version`, `pack:pings` and `pack:classes` for the self-assign roles.
@@ -78,6 +80,7 @@ tests/                Jest
 ```
 
 - Every poller (release feed, issue sync, giveaways, reminders, temp-bans) runs through `utils/scheduler.js`, which never lets two ticks overlap or a rejection escape.
+- The supported addons are listed in `utils/features.js`. Routing, release lookups, the feed and the version checks all read that list.
 - GitHub release lookups are cached for ten minutes and fall back to the last good answer when GitHub is down.
 - Nothing is written to GitHub without a staff click, and every bot action is logged to the mod-log or a ticket transcript.
 

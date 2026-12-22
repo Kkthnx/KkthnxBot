@@ -5,13 +5,14 @@
  * prohibited. See the LICENSE file for full terms.
  */
 
-// Mirrors new KkthnxUI GitHub releases into the changelog
-// channel. Full releases ping the Release Pings role and prereleases ping the
-// Beta Pings role, each only when that role is configured. The last posted tag
-// is kept in BotState so a restart never posts a release twice.
+// Mirrors new GitHub releases of every supported addon into the changelog
+// channel. A full release pings that addon's release role and a prerelease
+// pings the Beta Pings role, each only when that role is configured. The last
+// posted tag of each addon is kept in BotState so a restart never posts a
+// release twice.
 
 const BotState = require('../database/BotStateSchema');
-const { supportSettings } = require('./features');
+const { allSupportSettings, DEFAULT_PRODUCT } = require('./features');
 const { getRecentReleases } = require('./githubReleases');
 const { buildChangelogEmbed } = require('./supportReplies');
 const { missingPermissions, describeMissing } = require('./channelAccess');
@@ -25,7 +26,6 @@ const LOOKBACK = 5;
 function feedSettings(env = process.env) {
     return {
         channelId: (env.CHANGELOG_CHANNEL_ID || '').trim(),
-        releaseRoleId: (env.RELEASE_PING_ROLE_ID || '').trim(),
         betaRoleId: (env.BETA_PING_ROLE_ID || '').trim(),
     };
 }
@@ -33,11 +33,20 @@ function feedSettings(env = process.env) {
 /**
  * Releases to post, oldest first. `releases` is newest first, as GitHub
  * returns it. With no saved tag the feed adopts the newest release silently,
- * so turning it on never dumps history. When the saved tag has fallen out of
- * the lookback window, only the newest release is posted, not a flood.
+ * so turning it on never dumps history.
+ *
+ * What counts as new is the publish date, not the place in the list. By place,
+ * deleting a bad release announced the one before it a second time, and a
+ * draft published late sat below the saved tag and was never announced. State
+ * saved before the date was kept falls back to the place.
  */
-function pickNewReleases(releases, lastTag) {
+function pickNewReleases(releases, lastTag, lastAt = null) {
     if (!Array.isArray(releases) || !releases.length || !lastTag) return [];
+    if (lastAt) {
+        return releases
+            .filter(r => r.tag !== lastTag && r.publishedAt && r.publishedAt > lastAt)
+            .sort((x, y) => x.publishedAt - y.publishedAt);
+    }
     const idx = releases.findIndex(r => r.tag === lastTag);
     if (idx === 0) return [];
     const fresh = idx === -1 ? releases.slice(0, 1) : releases.slice(0, idx);
@@ -46,7 +55,7 @@ function pickNewReleases(releases, lastTag) {
 
 /** Message payload for one release, pinging only the matching opt-in role. */
 function buildReleasePost(release, feed, settings) {
-    const roleId = release.prerelease ? feed.betaRoleId : feed.releaseRoleId;
+    const roleId = release.prerelease ? feed.betaRoleId : settings.releaseRoleId;
     return {
         content: roleId ? `<@&${roleId}>` : undefined,
         embeds: [buildChangelogEmbed([release], settings)],
@@ -54,46 +63,73 @@ function buildReleasePost(release, feed, settings) {
     };
 }
 
-async function saveTag(guildId, tag) {
-    await BotState.findOneAndUpdate({ guildId }, { lastReleaseTag: tag }, { upsert: true });
+// Retail keeps the field it had before there were two addons, so an upgrade
+// never forgets what was already posted.
+const tagField = key => (key === DEFAULT_PRODUCT ? 'lastReleaseTag' : `releaseTags.${key}`);
+
+function savedTag(state, key) {
+    if (!state) return null;
+    return (key === DEFAULT_PRODUCT ? state.lastReleaseTag : state.releaseTags?.[key]) || null;
+}
+
+async function saveRelease(guildId, key, release) {
+    const set = { [tagField(key)]: release.tag };
+    if (release.publishedAt) set[`releaseDates.${key}`] = release.publishedAt;
+    await BotState.findOneAndUpdate({ guildId }, set, { upsert: true });
 }
 
 async function runReleaseFeed(client, env = process.env) {
     const feed = feedSettings(env);
     if (!feed.channelId) return;
-    const settings = supportSettings(env);
-
     const channel = client.channels.cache.get(feed.channelId);
     if (!channel || !channel.guild) return; // not on this shard, or the id is wrong
     const guildId = channel.guild.id;
+    const state = await BotState.findOne({ guildId }, { lastReleaseTag: 1, releaseTags: 1, releaseDates: 1 }).lean();
 
+    // One addon failing must not hold back the releases of the other. The first
+    // error still surfaces so the scheduler logs it.
+    let failure = null;
+    for (const settings of allSupportSettings(env)) {
+        try {
+            await postNewReleases({ channel, guildId, feed, settings, lastTag: savedTag(state, settings.key), lastAt: state?.releaseDates?.[settings.key] || null });
+        } catch (err) {
+            failure ||= err;
+        }
+    }
+    if (failure) throw failure;
+}
+
+async function postNewReleases({ channel, guildId, feed, settings, lastTag, lastAt }) {
     const releases = await getRecentReleases(settings.repo, LOOKBACK);
     if (!releases.length) return;
 
-    const state = await BotState.findOne({ guildId }, { lastReleaseTag: 1 }).lean();
-    const lastTag = state && state.lastReleaseTag;
     if (!lastTag) {
-        await saveTag(guildId, releases[0].tag);
-        logger.info(`[RELEASES] Feed started at ${releases[0].tag}, nothing posted.`);
+        await saveRelease(guildId, settings.key, releases[0]);
+        logger.info(`[RELEASES] ${settings.productName} feed started at ${releases[0].tag}, nothing posted.`);
         return;
     }
 
-    const fresh = pickNewReleases(releases, lastTag);
-    if (!fresh.length) return;
+    const fresh = pickNewReleases(releases, lastTag, lastAt);
+    if (!fresh.length) {
+        // First run since dates are kept: note the date of what was posted last.
+        const posted = !lastAt && releases.find(r => r.tag === lastTag);
+        if (posted?.publishedAt) await saveRelease(guildId, settings.key, posted);
+        return;
+    }
 
     // Leave the saved tag alone when the bot cannot post, so the release goes
     // out once the permission is fixed instead of being skipped.
     const missing = missingPermissions(channel, 'embed');
     if (missing.includes('SendMessages') || missing.includes('ViewChannel')) {
-        logger.warn(`[RELEASES] Cannot post ${fresh.length} release(s): ${describeMissing(channel, missing)}.`);
+        logger.warn(`[RELEASES] Cannot post ${fresh.length} ${settings.productName} release(s): ${describeMissing(channel, missing)}.`);
         return;
     }
 
     for (const release of fresh) {
         await channel.send(buildReleasePost(release, feed, settings));
         // Save after each post so a failure midway never reposts earlier ones.
-        await saveTag(guildId, release.tag);
-        logger.info(`[RELEASES] Posted ${release.tag} to #${channel.name}.`);
+        await saveRelease(guildId, settings.key, release);
+        logger.info(`[RELEASES] Posted ${settings.productName} ${release.tag} to #${channel.name}.`);
     }
 }
 

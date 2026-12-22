@@ -35,9 +35,9 @@ function buildReleaseEmbed(release, settings = supportSettings()) {
     const ts = unixTime(release.publishedAt);
     const lines = [];
     if (ts) lines.push(`Released <t:${ts}:D> (<t:${ts}:R>)`);
-    // One package covers both games, so members on Forever don't hunt for a
-    // separate build.
-    lines.push('One download for both Retail and Forever.');
+    // Retail and Forever are separate downloads that share a folder name, so
+    // say which game this one is for.
+    if (settings.label) lines.push(`For WoW ${settings.label}.`);
     lines.push(linkLines(release, settings));
     embed.setDescription(lines.join('\n'));
     return embed;
@@ -50,8 +50,11 @@ function buildFallbackEmbed(settings = supportSettings()) {
         .setDescription(`Release info is unavailable right now. The links still work.\n${linkLines(null, settings)}`);
 }
 
-/** /changelog: notes for one or more releases, newest first. */
-function buildChangelogEmbed(releases, settings = supportSettings()) {
+/**
+ * /changelog: notes for one or more releases, newest first. `budget` caps the
+ * notes, since all embeds in one message share a 6000 character limit.
+ */
+function buildChangelogEmbed(releases, settings = supportSettings(), budget = LIMITS.description) {
     const embed = brandedEmbed({ color: COLORS.accent, footer: settings.productName })
         .setTitle(`${settings.productName} changelog`)
         .setURL(releasesPage(settings.repo));
@@ -59,12 +62,12 @@ function buildChangelogEmbed(releases, settings = supportSettings()) {
     if (releases.length === 1) {
         const [r] = releases;
         embed.setTitle(`${settings.productName} ${r.tag} changelog`).setURL(r.url || releasesPage(settings.repo));
-        embed.setDescription(trimNotes(r.body, LIMITS.description) || 'No notes were published for this release.');
+        embed.setDescription(trimNotes(r.body, Math.min(budget, LIMITS.description)) || 'No notes were published for this release.');
         return embed;
     }
 
     // Field values cap at 1024 characters, and all fields share the embed total.
-    const perField = Math.min(LIMITS.fieldValue, Math.floor(4000 / releases.length));
+    const perField = Math.min(LIMITS.fieldValue, Math.floor(Math.min(budget, 4000) / releases.length));
     for (const r of releases) {
         const ts = unixTime(r.publishedAt);
         const label = `${r.tag}${r.prerelease ? ' (beta)' : ''}${ts ? `, <t:${ts}:D>` : ''}`;
