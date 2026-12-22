@@ -17,6 +17,7 @@ const {
     recordAndCheckRate,
     recordAndCheckDuplicate,
     takeDuplicateRefs,
+    takeRecentRefs,
     resetRate,
     containsInvite,
     containsScamDomain,
@@ -217,6 +218,21 @@ async function deleteMessageRefs(guild, refs) {
     await Promise.all(refs.map(ref => guild.channels.cache.get(ref.channelId)?.messages?.delete(ref.id).catch(() => {})));
 }
 
+/**
+ * Removes a flood or mention burst and times the author out. Only the message
+ * that tripped the limit used to go, which left the rest of the spam up.
+ */
+async function stopBurst(message, reason, key, { timeoutMs, windowMs, announce = false }) {
+    const burst = takeRecentRefs(key, Date.now(), windowMs).filter(ref => ref.id !== message.id);
+    await Promise.all([message.delete().catch(() => {}), deleteMessageRefs(message.guild, burst)]);
+
+    // A spam bot keeps posting until the timeout lands, so sweep up what came in
+    // while it was on its way.
+    if (await applyAutoTimeout(message, reason, timeoutMs, { announce })) {
+        await deleteMessageRefs(message.guild, takeRecentRefs(key, Date.now(), windowMs));
+    }
+}
+
 /** Handles a message carrying a link we never allow: delete, notify, warn. */
 async function blockLink(message, guildConfig, { notice, reason }) {
     await message.delete().catch(() => {});
@@ -288,30 +304,28 @@ async function runAntiSpam(message, guildConfig) {
 
     const key = `${message.author.id}-${message.guild.id}`;
     const timeoutMs = (AS.timeoutMinutes ?? 5) * 60 * 1000;
+    const windowMs = (AS.windowSeconds ?? 5) * 1000;
+    const ref = { channelId: message.channel.id, id: message.id };
 
     // 1. Invite and scam links
     if (await runLinkChecks(message, guildConfig)) return true;
 
     // 2. Mass mentions
     if (mentionCount(message) > (AS.maxMentions ?? 5)) {
-        await message.delete().catch(() => {});
-        await applyAutoTimeout(message, 'mass mentions', timeoutMs);
+        await stopBurst(message, 'mass mentions', key, { timeoutMs, windowMs });
         return true;
     }
 
     // 3. Rapid-fire message flooding. Heavy messages count for more.
     const maxMessages = AS.maxMessages ?? 5;
-    if (recordAndCheckRate(key, Date.now(), maxMessages, (AS.windowSeconds ?? 5) * 1000, messageWeight(message, maxMessages))) {
-        resetRate(key);
-        await message.delete().catch(() => {});
-        await applyAutoTimeout(message, 'message flooding', timeoutMs, { announce: true });
+    if (recordAndCheckRate(key, Date.now(), maxMessages, windowMs, messageWeight(message, maxMessages), ref)) {
+        await stopBurst(message, 'message flooding', key, { timeoutMs, windowMs, announce: true });
         return true;
     }
 
     // 3b. Duplicate-message spam: the same link or scam text posted a few times
     // just slowly enough to stay under the rate limiter. Every copy goes, not
     // just the one that tripped it, since the earlier ones are the same scam.
-    const ref = { channelId: message.channel.id, id: message.id };
     const text = visibleText(message);
     if (recordAndCheckDuplicate(key, text, Date.now(), AS.maxDuplicates ?? 3, (AS.duplicateWindowSeconds ?? 30) * 1000, ref)) {
         await deleteMessageRefs(message.guild, takeDuplicateRefs(key, text));
@@ -330,4 +344,5 @@ module.exports = {
     checkEditedLinks,
     postTempNotice,
     messageWeight,
+    snapshotsOf,
 };

@@ -8,7 +8,8 @@
 // Lightweight in-memory anti-raid / anti-spam detection. Pure detectors are
 // exported so they can be unit-tested without a live Discord message.
 
-// key (`userId-guildId`) -> array of recent message timestamps (ms)
+// key (`userId-guildId`) -> array of { at, ref } for recent messages, one entry per
+// unit of weight. ref ({channelId, id}) lets a trip delete the burst behind it.
 const buckets = new Map();
 
 // Matches discord.gg / discord.com/invite / discordapp.com/invite links, plus
@@ -28,25 +29,41 @@ const SCAM_DOMAIN_REGEX = /(?:https?:\/\/)?(?:www\.)?(?:disc0rd\w*|disord(?!er)\
  * Records a message and reports whether the user has exceeded `maxMessages`
  * within the rolling `windowMs` window. `weight` folds heavy payloads into the
  * same bucket: a message carrying ten images counts more than a text-only one.
- * Old timestamps are pruned on each call so the map can't grow unbounded.
+ * Old entries are pruned on each call so the map can't grow unbounded.
  * @returns {boolean} true if this message trips the rate limit.
  */
-function recordAndCheckRate(key, now, maxMessages, windowMs, weight = 1) {
+function recordAndCheckRate(key, now, maxMessages, windowMs, weight = 1, ref = null) {
     let recent = buckets.get(key);
     if (!recent) {
         recent = [];
         buckets.set(key, recent);
     }
 
-    // Timestamps are appended in order, so everything expired sits at the front
+    // Entries are appended in order, so everything expired sits at the front
     // and can be dropped in one splice. Filtering into a fresh array instead
     // allocated one per message plus a Map write, on the hottest path there is.
     let expired = 0;
-    while (expired < recent.length && now - recent[expired] >= windowMs) expired += 1;
+    while (expired < recent.length && now - recent[expired].at >= windowMs) expired += 1;
     if (expired) recent.splice(0, expired);
 
-    for (let i = 0; i < weight; i += 1) recent.push(now);
+    const entry = { at: now, ref };
+    for (let i = 0; i < weight; i += 1) recent.push(entry);
     return recent.length > maxMessages;
+}
+
+/**
+ * The messages a member sent inside the window, so a trip can delete the whole
+ * burst and not just the message that tipped it. Clears their rate history. The
+ * list is short by nature: past the limit the bucket has tripped and emptied.
+ * @returns {{channelId: string, id: string}[]}
+ */
+function takeRecentRefs(key, now, windowMs) {
+    const refs = new Set();
+    for (const { at, ref } of buckets.get(key) || []) {
+        if (ref && now - at < windowMs) refs.add(ref);
+    }
+    buckets.delete(key);
+    return [...refs];
 }
 
 /** Clears a user's rate history (e.g. after an auto-timeout is applied). */
@@ -59,8 +76,8 @@ function resetRate(key) {
  * chatted once and went quiet don't linger in memory forever.
  */
 function sweepIdle(now = Date.now(), idleMs = 5 * 60 * 1000) {
-    for (const [key, timestamps] of buckets) {
-        if (!timestamps.length || now - timestamps[timestamps.length - 1] > idleMs) {
+    for (const [key, recent] of buckets) {
+        if (!recent.length || now - recent[recent.length - 1].at > idleMs) {
             buckets.delete(key);
         }
     }
@@ -170,6 +187,7 @@ module.exports = {
     recordAndCheckRate,
     recordAndCheckDuplicate,
     takeDuplicateRefs,
+    takeRecentRefs,
     resetRate,
     sweepIdle,
     containsInvite,

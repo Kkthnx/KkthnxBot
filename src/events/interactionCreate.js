@@ -13,6 +13,7 @@ const { APPEAL_MODAL_ID, handleAppealSubmit } = require('../utils/appealManager'
 const { VERIFY_ID, handleVerifyButton } = require('../utils/verifyManager');
 const { ID: TICKET_ID, handleTicketButton, handleModalSubmit: handleTicketModal } = require('../utils/ticketManager');
 const { ID: BUG_ID, handleBugButton, handleBugModal } = require('../utils/bugReportManager');
+const { RAID_HOLD_ID, handleRaidHoldButton } = require('../utils/raidRelease');
 const { FEEDBACK_PREFIX, handleAnswerFeedback } = require('../utils/autoAnswer');
 const { MessageFlags } = require('discord.js');
 const { consume } = require('../utils/commandCooldowns');
@@ -113,6 +114,7 @@ module.exports = {
                 else if (interaction.customId === OPEN_ID)           await handleOpenPicker(interaction);
                 else if (interaction.customId === GIVEAWAY_ENTER_ID)  await handleGiveawayEntry(interaction);
                 else if (interaction.customId === VERIFY_ID)          await handleVerifyButton(interaction);
+                else if (interaction.customId === RAID_HOLD_ID)       await handleRaidHoldButton(interaction);
                 else if (interaction.customId.startsWith('suggest:')) await handleSuggestionButton(interaction);
                 else if (interaction.customId.startsWith('ticket:'))  await handleTicketButton(interaction);
                 else if (interaction.customId.startsWith(BUG_ID.prefix)) await handleBugButton(interaction);

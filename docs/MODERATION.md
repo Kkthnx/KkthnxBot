@@ -8,11 +8,13 @@ How KkthnxBot moderates, what it records, and the settings that control it. Ever
 | --- | --- | --- |
 | `/warn` | Moderate Members | Records a warning and DMs the member. Can trigger strike escalation. |
 | `/timeout` | Moderate Members | Discord timeout, up to 28 days. |
+| `/untimeout` | Moderate Members | Lifts a timeout early and records it. |
 | `/kick` | Kick Members | Removes the member. |
 | `/ban` | Ban Members | Permanent, or temporary with `duration` (up to 1 year). Works on users who already left. |
 | `/massban` | Ban Members | Bans up to 25 IDs at once. Anyone still in the server goes through the same hierarchy check as `/ban`. |
 | `/unban` | Ban Members | Lifts a ban and cancels any pending unban timer. |
 | `/infractions view` | Moderate Members | Shows a member's history. |
+| `/infractions remove` | Manage Server | Deletes one record, picked from a list, and logs what it said. A removed warn no longer counts toward strikes. It does not lift an active timeout or ban. |
 | `/infractions clear` | Manage Server | Deletes a member's history. The clear itself is written to the mod-log. |
 | `/purge` | Manage Messages | Bulk delete. The deleted messages are attached to the mod-log as a text file first. |
 | `/lock` | Manage Channels | Stops members posting in a channel and its threads. Also clears the Send Messages allow of roles without Manage Messages, such as a member or verify role. Staff roles need their own Send Messages allow in the channel to keep talking. Not for single threads. |
@@ -51,8 +53,8 @@ Runs on every message, including the text inside forwarded ones. Members with Ma
 | Word filter (slurs, politics, a spam word, CJK from young accounts) | Delete, short notice, `warn` infraction. Also runs on message edits. Kaomoji such as `/shrug` do not count as CJK. |
 | Discord invite links | Delete, notice, `warn`. |
 | Known phishing domains | Delete, notice, `warn`. |
-| Too many mentions | Delete and timeout. |
-| Message flooding | Delete and timeout. Several attachments or stickers in one message, or five custom emoji, add weight. |
+| Too many mentions | Delete the message and everything else they sent in the flood window, and timeout. |
+| Message flooding | Delete the whole burst, in every channel, and timeout. Several attachments or stickers in one message, or five custom emoji, add weight. |
 | Same message repeated | Delete every copy, in every channel, and timeout. |
 
 A timeout infraction and the "timed out for spamming" notice are only written when Discord accepted the timeout.
@@ -88,6 +90,8 @@ When a member collects `strikeWarnThreshold` warns inside `strikeWindowDays`, `s
 Turns on by hand with `/raidmode on` or automatically when more than 10 members join in 20 seconds. While on, new joins get no auto-role, no welcome DM and no welcome post. State lives in memory, so a restart ends it.
 
 Held members are remembered, up to 500 per server, even after raid mode ends. The usual cleanup is `/massban` the raiders, then `/raidmode release` to give the member role to everyone held who is still in the server. `/raidmode status` shows how many are waiting. If no member role is configured, release does nothing and keeps the list. With the verification gate on, release hands out no role at all. It only clears the hold, and the members still have to press the verify button.
+
+When raid mode comes on by itself, the mod-log post also names who joined in the 20 seconds before it, up to 50, since they got in with the normal role. Nothing happens to them automatically. The **Time these members out** button needs Moderate Members and holds them for `newAccountHoldMinutes`, or 60 minutes when that is 0. It skips members who left, staff, and anyone already timed out for longer, and it writes no infractions. `/raidmode release` lifts those timeouts again, except one a moderator has extended since. The button still works after a restart, but the list release uses does not survive one, so those timeouts then run out or need `/untimeout`.
 
 ## Verification gate
 

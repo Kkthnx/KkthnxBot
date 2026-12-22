@@ -8,11 +8,12 @@
 const { getAuditChannel, postAudit } = require('../utils/auditLog');
 const { removeForDeletedOrigins } = require('../utils/starboardManager');
 const { wasMovedByBot } = require('../utils/luaErrors');
+const { snapshotsOf } = require('../utils/autoMod');
 const logger = require('../utils/logger');
 
 // What was in the message, including files and stickers. A deleted image used
 // to log as "no text", which told a moderator nothing about what was removed.
-function describeBody(message) {
+function describeParts(message) {
     const parts = [];
     if (message.content) parts.push(message.content);
 
@@ -22,6 +23,17 @@ function describeBody(message) {
     const stickers = [...(message.stickers?.values() ?? [])].map(s => s.name).filter(Boolean);
     if (stickers.length) parts.push(`Stickers, ${stickers.join(', ')}`);
 
+    return parts;
+}
+
+// A forward keeps nothing in the message itself, the original sits in a
+// snapshot, so a forwarded scam used to log as "no text" as well.
+function describeBody(message) {
+    const parts = describeParts(message);
+    for (const snapshot of snapshotsOf(message)) {
+        const inner = describeParts(snapshot);
+        if (inner.length) parts.push(`Forwarded, ${inner.join('\n')}`);
+    }
     return parts.length ? parts.join('\n') : '_(no text, likely an embed)_';
 }
 
