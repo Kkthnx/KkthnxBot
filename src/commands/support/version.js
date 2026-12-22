@@ -6,30 +6,42 @@
  */
 
 const { SlashCommandBuilder, InteractionContextType } = require('discord.js');
-const { supportSettings } = require('../../utils/features');
+const { allSupportSettings, PRODUCTS } = require('../../utils/features');
 const { getLatestRelease } = require('../../utils/githubReleases');
 const { buildReleaseEmbed, buildFallbackEmbed } = require('../../utils/supportReplies');
 const logger = require('../../utils/logger');
 
-/** Shared by /version and /download, which answer the same question. */
-async function replyWithLatest(interaction) {
-    const settings = supportSettings();
-    await interaction.deferReply();
+/** Shared by /version, /download and /changelog. Discord shows it as a pick list. */
+function gameOption(o) {
+    return o.setName('game')
+        .setDescription('Which game you play (default: show both)')
+        .addChoices(...Object.entries(PRODUCTS).map(([value, p]) => ({ name: p.label, value })));
+}
+
+async function latestEmbed(settings) {
     try {
         const release = await getLatestRelease(settings.repo);
-        const embed = release ? buildReleaseEmbed(release, settings) : buildFallbackEmbed(settings);
-        return interaction.editReply({ embeds: [embed] });
+        return release ? buildReleaseEmbed(release, settings) : buildFallbackEmbed(settings);
     } catch (err) {
-        logger.warn(`[SUPPORT] Latest release lookup failed: ${err.message}`);
-        return interaction.editReply({ embeds: [buildFallbackEmbed(settings)] });
+        logger.warn(`[SUPPORT] Latest ${settings.productName} release lookup failed: ${err.message}`);
+        return buildFallbackEmbed(settings);
     }
+}
+
+/** Shared by /version and /download, which answer the same question. */
+async function replyWithLatest(interaction) {
+    await interaction.deferReply();
+    const wanted = allSupportSettings(process.env, interaction.options.getString('game'));
+    return interaction.editReply({ embeds: await Promise.all(wanted.map(latestEmbed)) });
 }
 
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('version')
         .setDescription('Show the current KkthnxUI release and where to get it')
-        .setContexts(InteractionContextType.Guild),
+        .setContexts(InteractionContextType.Guild)
+        .addStringOption(gameOption),
     execute: replyWithLatest,
     replyWithLatest,
+    gameOption,
 };

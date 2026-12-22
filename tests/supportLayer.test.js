@@ -10,7 +10,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { supportSettings } = require('../src/utils/features');
+const { supportSettings, allSupportSettings } = require('../src/utils/features');
 const {
     getLatestRelease, getRecentReleases, summarizeRelease, trimNotes, _clearCache, CACHE_TTL_MS,
 } = require('../src/utils/githubReleases');
@@ -35,6 +35,18 @@ describe('commands and settings', () => {
     test('settings fall back to the KkthnxUI defaults', () => {
         expect(supportSettings({}).repo).toBe('Kkthnx-Wow/KkthnxUI');
         expect(supportSettings({ SUPPORT_GITHUB_REPO: ' a/b ' }).repo).toBe('a/b');
+    });
+
+    test('each game has its own repository, page and override', () => {
+        const forever = supportSettings({}, 'forever');
+        expect(forever.repo).toBe('Kkthnx-Wow/KkthnxUI-Forever');
+        expect(forever.curseforgeUrl).toBe('https://www.curseforge.com/wow/addons/kkthnxui-forever');
+        expect(supportSettings({ SUPPORT_GITHUB_REPO: 'a/b' }, 'forever').repo).toBe('Kkthnx-Wow/KkthnxUI-Forever');
+        expect(supportSettings({ SUPPORT_FOREVER_GITHUB_REPO: 'c/d' }, 'forever').repo).toBe('c/d');
+        expect(supportSettings({}, 'classic').key).toBe('retail');
+        expect(supportSettings({}, 'constructor').key).toBe('retail');
+        expect(allSupportSettings({}).map(s => s.key)).toEqual(['retail', 'forever']);
+        expect(allSupportSettings({}, 'forever').map(s => s.key)).toEqual(['forever']);
     });
 
     test('command names are unique and /version is the release command', () => {
@@ -112,6 +124,42 @@ describe('release fetching', () => {
         expect(global.fetch).toHaveBeenCalledTimes(1);
     });
 
+    test('an outage is not asked about on every call', async () => {
+        global.fetch = jest.fn(async () => ok(RAW));
+        await getLatestRelease('o/r');
+        jest.advanceTimersByTime(CACHE_TTL_MS + 1);
+        global.fetch = jest.fn(async () => ({ ok: false, status: 503, json: async () => ({}) }));
+        await getLatestRelease('o/r');
+        await getLatestRelease('o/r');
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(61 * 1000);
+        await getLatestRelease('o/r');
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    test('calls that arrive together share one request', async () => {
+        global.fetch = jest.fn(async () => ok(RAW));
+        await Promise.all([getLatestRelease('o/r'), getLatestRelease('o/r'), getLatestRelease('o/r')]);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    test('/changelog for both games stays under the shared embed limit', async () => {
+        const long = { ...RAW, body: 'a line of notes\n'.repeat(600) };
+        global.fetch = jest.fn(async url => ok([1, 2, 3].map(n => ({ ...long, tag_name: `${n}.0.0`, html_url: String(url) }))));
+        const changelog = require('../src/commands/support/changelog');
+        const run = async (game, count) => {
+            const editReply = jest.fn();
+            await changelog.execute({ options: { getInteger: () => count, getString: () => game }, deferReply: jest.fn(), editReply });
+            return editReply.mock.calls[0][0].embeds;
+        };
+        for (const count of [1, 3]) {
+            const both = await run(null, count);
+            expect(both).toHaveLength(2);
+            expect(both.reduce((n, e) => n + e.length, 0)).toBeLessThanOrEqual(6000);
+        }
+        expect(await run('forever', 1)).toHaveLength(1);
+    });
+
     test('throws when GitHub fails with nothing cached', async () => {
         global.fetch = jest.fn(async () => ({ ok: false, status: 404, json: async () => ({}) }));
         await expect(getLatestRelease('o/r')).rejects.toThrow('404');
@@ -126,7 +174,7 @@ describe('release fetching', () => {
 });
 
 describe('support embeds', () => {
-    const settings = { repo: 'o/r', curseforgeUrl: 'https://cf', productName: 'KkthnxUI' };
+    const settings = { label: 'Retail', repo: 'o/r', curseforgeUrl: 'https://cf', productName: 'KkthnxUI' };
 
     test('release embed names the version and links all sources', () => {
         const json = buildReleaseEmbed(summarizeRelease(RAW), settings).toJSON();
@@ -134,7 +182,7 @@ describe('support embeds', () => {
         expect(json.description).toContain('https://cf');
         expect(json.description).toContain('https://github.com/o/r/releases');
         expect(json.description).toContain('KkthnxUI-11.1.1.zip');
-        expect(json.description).toContain('both Retail and Forever');
+        expect(json.description).toContain('For WoW Retail.');
         expect(json.footer.text).toBe('KkthnxUI');
     });
 

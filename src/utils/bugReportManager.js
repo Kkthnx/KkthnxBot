@@ -15,6 +15,10 @@
  *      GitHub until a Developer or Moderator presses Approve.
  *   6. A poller watches filed issues. When one closes, the post is retagged
  *      Fixed or Closed and the reporter is told in the post.
+ *
+ * Retail and Forever are separate addons with separate repositories, so the
+ * flavor decides where an issue is filed and which reports can be duplicates.
+ * A report pasted from the addon's own /kkbug form skips the first form.
  */
 
 const {
@@ -22,17 +26,21 @@ const {
     StringSelectMenuBuilder, StringSelectMenuOptionBuilder, FileUploadBuilder, ChannelType, MessageFlags,
     PermissionFlagsBits, AttachmentBuilder,
 } = require('discord.js');
+const { randomUUID } = require('crypto');
 const BugReport = require('../database/BugReportSchema');
 const BotState = require('../database/BotStateSchema');
 const { brandedEmbed, COLORS, footerFor } = require('./brand');
-const { supportSettings } = require('./features');
+const { supportSettings, allSupportSettings, productKey, PRODUCTS } = require('./features');
+const { latestReleases, checkVersion } = require('./addonVersions');
+const { parseInGameReport } = require('./inGameReport');
+const { readFullText } = require('./textAttachment');
 const { getModLogChannel } = require('./auditLog');
 const { logModAction } = require('./moderationManager');
-const { createIssue, getIssueState, hasToken } = require('./githubIssues');
+const { createIssue, getIssueState, getRepoAccess, hasToken } = require('./githubIssues');
 const { startPolling } = require('./scheduler');
 const { isSnowflake } = require('./snowflake');
-const { tokens } = require('./autoAnswer');
-const { parseLuaError, stripFences } = require('./luaErrors');
+const { tokens, channelIds: answerChannelIds } = require('./autoAnswer');
+const { parseLuaError, stripFences, luaChannelIds } = require('./luaErrors');
 const { findWowheadRefs, refLabel, sharedRef } = require('./wowhead');
 const { consume } = require('./commandCooldowns');
 const logger = require('./logger');
@@ -46,18 +54,19 @@ const ID = {
     submit: 'bug:submit',
     approve: 'bug:approve:', // + report id
     reject: 'bug:reject:',   // + report id
+    game: 'bug:game:',       // + flavor to move to, then report id
+    paste: 'bug:paste:',     // + id of the member who pasted the report
 };
 const FIELD = {
     flavor: 'bug_flavor', game: 'bug_game', addon: 'bug_addon', summary: 'bug_summary',
     steps: 'bug_steps', lua: 'bug_lua', shot: 'bug_shot', context: 'bug_context',
 };
-// KkthnxUI supports Retail and Forever, from one package with one version.
-const FLAVORS = { retail: 'Retail', forever: 'Forever' };
+const FLAVORS = Object.fromEntries(Object.entries(PRODUCTS).map(([key, p]) => [key, p.label]));
 // Reports filed before Forever replaced Classic keep their old label.
 const FLAVOR_LABELS = { ...FLAVORS, classic: 'Classic' };
 const flavorLabel = flavor => FLAVOR_LABELS[flavor] || 'Unknown';
 
-const LIMIT = { version: 40, summary: 1000, steps: 1000, lua: 4000, context: 300 };
+const LIMIT = { version: 40, summary: 1000, steps: 1000, lua: 4000, context: 300, expected: 500 };
 const TITLE_MAX = 90;
 const DRAFT_TTL_MS = 15 * 60 * 1000;
 const MAX_DRAFTS = 500;
@@ -126,6 +135,21 @@ function fence(text) {
     return '```\n' + String(text).replace(/```/g, '``​`') + '\n```';
 }
 
+/**
+ * The repository a report belongs to. A filed report follows its own issue
+ * link: Forever reports were once filed on the Retail repository, and those
+ * issue numbers mean something else on the Forever one.
+ */
+function reportRepo(report, env = process.env) {
+    const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\//i.exec(report.issueUrl || '');
+    return m ? m[1] : supportSettings(env, report.flavor).repo;
+}
+
+/** Flavors filed on the same repository, so their reports can be one bug. */
+function sameAddonFlavors(flavor) {
+    return Object.keys(FLAVOR_LABELS).filter(f => productKey(f) === productKey(flavor));
+}
+
 /** What the player was doing and the Wowhead links, one per line. */
 function contextLines(report) {
     const lines = [];
@@ -142,7 +166,9 @@ function buildIssue(report, { postUrl } = {}) {
         `**KkthnxUI version:** ${report.addonVersion || 'not given'}`,
     ];
     if (report.module) lines.push(`**Module:** ${report.module} (\`${report.errorAt}\`)`);
+    if (report.setup) lines.push(`**Setup:** ${report.setup}`);
     lines.push('', '### What happened', report.summary, '', '### Steps to reproduce', report.steps || 'Not given.');
+    if (report.expected) lines.push('', '### What was expected', report.expected);
     const context = contextLines(report);
     if (context.length) lines.push('', '### Game context', ...context);
     if (report.luaError) lines.push('', '### Lua error', fence(report.luaError));
@@ -156,6 +182,12 @@ function buildIssue(report, { postUrl } = {}) {
     };
 }
 
+/** The .env setting that names a repository. */
+function repoSettingName(repo) {
+    const found = allSupportSettings().find(s => s.repo === repo);
+    return PRODUCTS[productKey(found?.key)].repoEnv;
+}
+
 /**
  * What a failed GitHub call means for whoever runs the bot. The raw "GitHub
  * API 403" told a reviewer nothing about what to change.
@@ -164,7 +196,7 @@ function githubFailureHint(err, repo) {
     switch (err && err.status) {
     case 401: return 'GitHub rejected the token. It may be expired or pasted wrong. Make a new one and update GITHUB_TOKEN, then restart the bot.';
     case 403: return `The token is not allowed to write issues on ${repo}. Give it Issues: Read and write on that repository. If the repository belongs to an organization, the organization may also have to approve the token.`;
-    case 404: return `GitHub cannot see ${repo} with this token. Check the token has access to that repository, and SUPPORT_GITHUB_REPO if you set it.`;
+    case 404: return `GitHub cannot see ${repo} with this token. Check the token has access to that repository, and ${repoSettingName(repo)} if you set it.`;
     case 410: return `Issues are turned off on ${repo}.`;
     case 422: return 'GitHub refused the issue content.';
     default: return err && err.message ? err.message : 'Unknown error.';
@@ -205,20 +237,35 @@ function statusForClosedIssue(stateReason) {
 // Drafts between the two forms, kept in memory for a short while
 // ---------------------------------------------------------------------------
 
-const drafts = new Map(); // userId -> { draft, expires }
+const drafts = new Map(); // userId -> { draft, id, expires }
 
+/**
+ * Keeps a member's draft and returns its id. The id travels in the buttons, so
+ * an older prompt still on screen can never post a newer report.
+ */
 function putDraft(userId, draft, now = Date.now()) {
     for (const [id, d] of drafts) if (d.expires <= now) drafts.delete(id);
     drafts.delete(userId);
-    drafts.set(userId, { draft, expires: now + DRAFT_TTL_MS });
+    const id = randomUUID().slice(0, 8);
+    drafts.set(userId, { draft, id, expires: now + DRAFT_TTL_MS });
     while (drafts.size > MAX_DRAFTS) drafts.delete(drafts.keys().next().value);
+    return id;
 }
 
-function takeDraft(userId, now = Date.now()) {
+/** The draft a button belongs to. Buttons from before ids existed carry none. */
+function peekDraft(userId, id = '', now = Date.now()) {
     const d = drafts.get(userId);
-    drafts.delete(userId);
-    return d && d.expires > now ? d.draft : null;
+    return d && d.expires > now && (!id || d.id === id) ? d.draft : null;
 }
+
+function takeDraft(userId, now = Date.now(), id = '') {
+    const draft = peekDraft(userId, id, now);
+    if (draft) drafts.delete(userId);
+    return draft;
+}
+
+const EXPIRED = 'That form expired, or you started a newer report. Press Report a bug to start again.';
+const draftIdIn = (customId, base) => customId.slice(base.length + 1);
 
 // ---------------------------------------------------------------------------
 // Discord builders
@@ -250,9 +297,9 @@ function buildMainModal() {
         );
 }
 
-function buildExtraModal() {
+function buildExtraModal(draftId = '') {
     return new ModalBuilder()
-        .setCustomId(ID.extraModal)
+        .setCustomId(draftId ? `${ID.extraModal}:${draftId}` : ID.extraModal)
         .setTitle('Error and screenshot')
         .addLabelComponents(
             textLabel('What were you doing?', new TextInputBuilder().setCustomId(FIELD.context)
@@ -281,7 +328,8 @@ function buildPanelPost() {
     return { embeds: [embed], components: [row] };
 }
 
-function buildReportMessage(report) {
+/** `uploadShot: false` links the screenshot, for one too big for the bot to upload. */
+function buildReportMessage(report, { uploadShot = true } = {}) {
     const embed = brandedEmbed({ color: COLORS.danger, footer: footerFor(`Bug #${report.number}`) })
         .setTitle(`Bug #${report.number}`)
         .addFields(
@@ -291,6 +339,8 @@ function buildReportMessage(report) {
             { name: 'What happened', value: report.summary.slice(0, 1024) },
             { name: 'Steps to reproduce', value: (report.steps || 'Not given').slice(0, 1024) },
         );
+    if (report.expected) embed.addFields({ name: 'What was expected', value: report.expected.slice(0, 1024) });
+    if (report.setup) embed.addFields({ name: 'Setup', value: report.setup.slice(0, 1024) });
     const context = contextLines(report);
     if (context.length) embed.addFields({ name: 'Game context', value: context.join('\n').slice(0, 1024) });
     if (report.module) embed.addFields({ name: 'Module', value: `${report.module} (\`${report.errorAt}\`)`.slice(0, 1024), inline: true });
@@ -304,7 +354,9 @@ function buildReportMessage(report) {
             embed.addFields({ name: 'Lua error', value: 'Attached as a file.' });
         }
     }
-    if (report.screenshotUrl) {
+    if (report.screenshotUrl && !uploadShot) {
+        embed.addFields({ name: 'Screenshot', value: `[Open the screenshot](${report.screenshotUrl})` });
+    } else if (report.screenshotUrl) {
         const name = `bug-${report.number}-screenshot.${imageExtension(report.screenshotUrl)}`;
         files.push({ attachment: report.screenshotUrl, name });
         embed.setImage(`attachment://${name}`);
@@ -327,9 +379,18 @@ function relatedLine(related) {
     return `**Possibly the same bug:** ${related.map(r => `#${r.number} <#${r.threadId}> (${r.reason})`).join(', ')}`;
 }
 
-function buildReviewMessage(report, threadUrl, related = []) {
+/** A line for staff when the version does not fit the report. */
+function versionNote(report, check) {
+    if (!check) return '';
+    return check.kind === 'outdated'
+        ? `**Old version:** the reporter is behind, the latest is ${check.latest}.`
+        : `**Wrong game?** ${report.addonVersion} looks like ${check.settings.productName}, but this was reported as ${flavorLabel(report.flavor)}.`;
+}
+
+function buildReviewMessage(report, threadUrl, related = [], check = null) {
     const issue = buildIssue(report, { postUrl: threadUrl });
-    const head = related.length ? `${relatedLine(related)}\n\n` : '';
+    const notes = [related.length && relatedLine(related), versionNote(report, check), `**Files to:** ${reportRepo(report)}`].filter(Boolean);
+    const head = `${notes.join('\n')}\n\n`;
     const embed = brandedEmbed({ color: COLORS.hype, footer: footerFor('Bug review') })
         .setTitle(`GitHub draft for bug #${report.number}`)
         .setURL(threadUrl || null)
@@ -338,7 +399,19 @@ function buildReviewMessage(report, threadUrl, related = []) {
         new ButtonBuilder().setCustomId(ID.approve + report._id).setLabel('Approve and file on GitHub').setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId(ID.reject + report._id).setLabel('Do not file').setStyle(ButtonStyle.Secondary),
     );
+    if (check?.kind === 'other') {
+        row.addComponents(new ButtonBuilder().setCustomId(`${ID.game}${check.settings.key}:${report._id}`)
+            .setLabel(`Move to ${check.settings.label}`).setStyle(ButtonStyle.Primary));
+    }
     return { embeds: [embed], components: [row], allowedMentions: { parse: [] } };
+}
+
+const threadUrlOf = report => (report.threadId ? `https://discord.com/channels/${report.guildId}/${report.threadId}` : null);
+
+/** The staff draft with everything that has to be looked up first. */
+async function draftMessage(report) {
+    const [related, latests] = await Promise.all([findRelatedReports(report), latestReleases()]);
+    return buildReviewMessage(report, threadUrlOf(report), related, checkVersion(report.flavor, report.addonVersion, latests));
 }
 
 // ---------------------------------------------------------------------------
@@ -347,8 +420,8 @@ function buildReviewMessage(report, threadUrl, related = []) {
 
 const ephemeral = content => ({ content, flags: MessageFlags.Ephemeral });
 
-function forumChannel(guild) {
-    const { forumId } = bugSettings();
+function forumChannel(guild, env = process.env) {
+    const { forumId } = bugSettings(env);
     const forum = forumId && guild.channels.cache.get(forumId);
     return forum && forum.type === ChannelType.GuildForum ? forum : null;
 }
@@ -365,26 +438,107 @@ async function handleMainModal(interaction) {
     const flavor = f.getStringSelectValues(FIELD.flavor)[0];
     if (!FLAVORS[flavor]) return interaction.reply(ephemeral('Pick Retail or Forever and try again.'));
 
-    putDraft(interaction.user.id, {
+    const draft = {
         flavor,
         gameVersion: f.getTextInputValue(FIELD.game).trim().slice(0, LIMIT.version),
         addonVersion: f.getTextInputValue(FIELD.addon).trim().slice(0, LIMIT.version),
         summary: f.getTextInputValue(FIELD.summary).trim().slice(0, LIMIT.summary),
         steps: f.getTextInputValue(FIELD.steps).trim().slice(0, LIMIT.steps),
-    });
+    };
+    const draftId = putDraft(interaction.user.id, draft);
 
+    // The checks below ask the database and GitHub, which can outlast the
+    // three seconds Discord waits for an answer.
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    return interaction.editReply(await draftPrompt(interaction.guild.id, draft, draftId));
+}
+
+function draftRow(draft, draftId) {
+    const complete = Boolean(draft.luaError || draft.screenshotUrl);
+    const post = new ButtonBuilder().setCustomId(`${ID.submit}:${draftId}`)
+        .setLabel(complete ? 'Post report' : 'Submit without them').setStyle(complete ? ButtonStyle.Success : ButtonStyle.Secondary);
+    const extra = new ButtonBuilder().setCustomId(`${ID.addExtra}:${draftId}`)
+        .setLabel('Add error and screenshot').setStyle(complete ? ButtonStyle.Secondary : ButtonStyle.Primary);
+    return new ActionRowBuilder().addComponents(...(complete ? [post, extra] : [extra, post]));
+}
+
+/** What the member sees before their report is posted. */
+async function draftPrompt(guildId, draft, draftId = '') {
+    const refs = findWowheadRefs([draft.summary, draft.steps, draft.context].filter(Boolean).join('\n'));
+    const [similar, latests] = await Promise.all([
+        findSimilarReports(guildId, draft.summary, refs, draft.flavor), latestReleases(),
+    ]);
+    const lines = [promptWithDuplicates(similar, Boolean(draft.luaError || draft.screenshotUrl))];
+    const check = checkVersion(draft.flavor, draft.addonVersion, latests);
+    if (check?.kind === 'outdated') {
+        lines.push('', `The latest ${supportSettings(process.env, draft.flavor).productName} is **${check.latest}** and you are on an older one. Updating may already fix this.`);
+    } else if (check) {
+        lines.push('', `Your version looks like **${check.settings.productName}**, but you picked **${flavorLabel(draft.flavor)}**. If that is wrong, dismiss this and start again.`);
+    }
+    return { content: lines.join('\n'), components: [draftRow(draft, draftId)], allowedMentions: { parse: [] } };
+}
+
+// ---------------------------------------------------------------------------
+// Reports pasted from the in-game form
+// ---------------------------------------------------------------------------
+
+function imageUrl(message) {
+    const atts = message.attachments ? [...message.attachments.values()] : [];
+    return atts.find(a => String(a.contentType || '').startsWith('image/'))?.url || null;
+}
+
+/** A pasted in-game report cut to the same limits as the forms. */
+function draftFromPaste(text, message) {
+    const parsed = parseInGameReport(text);
+    if (!parsed) return null;
+    return {
+        ...parsed,
+        gameVersion: parsed.gameVersion.slice(0, LIMIT.version),
+        addonVersion: parsed.addonVersion.slice(0, LIMIT.version),
+        summary: parsed.summary.slice(0, LIMIT.summary),
+        steps: parsed.steps.slice(0, LIMIT.steps),
+        expected: parsed.expected.slice(0, LIMIT.expected),
+        luaError: parsed.luaError.slice(0, LIMIT.lua),
+        context: parsed.context.slice(0, LIMIT.context),
+        screenshotUrl: imageUrl(message),
+    };
+}
+
+/**
+ * Offers to file a report someone pasted from the addon's own form. The form
+ * tells people to open a GitHub issue, which many never do.
+ * @returns {Promise<boolean>} whether the message was one
+ */
+async function offerPastedReport(message, env = process.env) {
+    if (![...answerChannelIds(env), ...luaChannelIds(env)].includes(message.channelId)) return false;
+    if (!forumChannel(message.guild, env)) return false;
+    const draft = draftFromPaste(await readFullText(message), message);
+    if (!draft) return false;
     const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(ID.addExtra).setLabel('Add error and screenshot').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId(ID.submit).setLabel('Submit without them').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(ID.paste + message.author.id).setLabel('File this report').setStyle(ButtonStyle.Danger),
     );
-    const summary = f.getTextInputValue(FIELD.summary);
-    const refs = findWowheadRefs(`${summary}\n${f.getTextInputValue(FIELD.steps)}`);
-    const similar = await findSimilarReports(interaction.guild.id, summary, refs);
-    return interaction.reply({
-        content: promptWithDuplicates(similar),
+    await message.reply({
+        content: `That is a full **${supportSettings(env, draft.flavor).productName}** bug report. Press **File this report** and it goes to the developer as it is, nothing to type again.`,
         components: [row],
-        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [], repliedUser: true },
     });
+    return true;
+}
+
+async function handlePasteButton(interaction) {
+    if (interaction.user.id !== interaction.customId.slice(ID.paste.length)) {
+        return interaction.reply(ephemeral('Only the person who pasted this report can file it.'));
+    }
+    if (!forumChannel(interaction.guild)) return interaction.reply(ephemeral('Bug reports are not set up yet. Please open a ticket instead.'));
+    if (await refuseCooldown(interaction)) return;
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    // Read again instead of remembering it, so the button outlives a restart
+    // and picks up any edit.
+    const source = await interaction.message.fetchReference().catch(() => null);
+    const draft = source && draftFromPaste(await readFullText(source), source);
+    if (!draft) return interaction.editReply({ content: 'I cannot read that report any more. Press Report a bug in the bug forum to file it by hand.' });
+    const draftId = putDraft(interaction.user.id, draft);
+    return interaction.editReply(await draftPrompt(interaction.guild.id, draft, draftId));
 }
 
 // ---------------------------------------------------------------------------
@@ -422,10 +576,10 @@ function rankSimilar(summary, reports, limit = DUPLICATE_SHOWN, refs = []) {
     return scored.sort((a, b) => b.score - a.score).slice(0, limit).map(s => s.report);
 }
 
-async function findSimilarReports(guildId, summary, refs = []) {
+async function findSimilarReports(guildId, summary, refs, flavor) {
     try {
         const open = await BugReport.find(
-            { guildId, status: { $in: OPEN_STATUSES }, threadId: { $ne: null } },
+            { guildId, flavor: { $in: sameAddonFlavors(flavor) }, status: { $in: OPEN_STATUSES }, threadId: { $ne: null } },
             { number: 1, summary: 1, threadId: 1, gameRefs: 1 },
         ).sort({ createdAt: -1 }).limit(DUPLICATE_SCAN).lean();
         return rankSimilar(summary, open, DUPLICATE_SHOWN, refs);
@@ -449,7 +603,7 @@ async function findRelatedReports(report) {
     if (!or.length) return [];
     try {
         const found = await BugReport.find(
-            { guildId: report.guildId, _id: { $ne: report._id }, status: { $in: OPEN_STATUSES }, threadId: { $ne: null }, $or: or },
+            { guildId: report.guildId, _id: { $ne: report._id }, flavor: { $in: sameAddonFlavors(report.flavor) }, status: { $in: OPEN_STATUSES }, threadId: { $ne: null }, $or: or },
             { number: 1, threadId: 1, errorAt: 1, gameRefs: 1 },
         ).sort({ createdAt: -1 }).limit(RELATED_SHOWN).lean();
         return found.map(r => ({ ...r, reason: relatedReason(report, r) })).filter(r => r.reason);
@@ -459,8 +613,10 @@ async function findRelatedReports(report) {
     }
 }
 
-function promptWithDuplicates(similar) {
-    const lines = ['Almost done. Do you have the Lua error text or a screenshot? Reports without either are tagged Needs Info.'];
+function promptWithDuplicates(similar, complete = false) {
+    const lines = [complete
+        ? 'Your report is ready to post.'
+        : 'Almost done. Do you have the Lua error text or a screenshot? Reports without either are tagged Needs Info.'];
     if (similar.length) {
         lines.push('', 'These open reports look similar. If one is your bug, add your details in its post instead of filing a new one:');
         for (const r of similar) lines.push(`• Bug #${r.number}, <#${r.threadId}>`);
@@ -476,38 +632,73 @@ async function nextBugNumber(guildId) {
     return state.bugSeq;
 }
 
+/**
+ * Opens the forum post. A screenshot over the bot's upload limit (members with
+ * Nitro can send far bigger files) fails the whole post, so it is tried again
+ * with a link in its place.
+ */
+async function createPost(forum, report, reason) {
+    const post = opts => forum.threads.create({
+        name: postTitle(report),
+        message: buildReportMessage(report, opts),
+        appliedTags: pickTags(forum.availableTags, tagNamesFor(report)),
+        reason,
+    });
+    try {
+        return await post();
+    } catch (err) {
+        if (!report.screenshotUrl) throw err;
+        logger.warn(`[BUG] Post for #${report.number} failed with its screenshot, trying a link: ${err.message}`);
+        return post({ uploadShot: false });
+    }
+}
+
+/** Puts the draft back, so a failure never costs the member what they wrote. */
+function offerRetry(interaction, draft) {
+    const draftId = putDraft(interaction.user.id, draft);
+    return interaction.editReply({
+        content: 'Could not post your report. Nothing is lost, press the button to try again. If it keeps failing, open a ticket and tell staff.',
+        components: [draftRow(draft, draftId)],
+    });
+}
+
 /** Turns a finished draft into the forum post and the staff review draft. */
 async function fileReport(interaction, draft) {
     const { guild, user } = interaction;
     const forum = forumChannel(guild);
     if (!forum) return interaction.editReply({ content: 'Bug reports are not set up yet. Please open a ticket instead.', components: [] });
 
-    const report = new BugReport({
-        ...draft, ...enrichReport(draft), guildId: guild.id, reporterId: user.id, number: await nextBugNumber(guild.id),
-    });
+    let number;
+    try {
+        number = await nextBugNumber(guild.id);
+    } catch (err) {
+        logger.error('[BUG] Could not get a report number:', err);
+        return offerRetry(interaction, draft);
+    }
+    const report = new BugReport({ ...draft, ...enrichReport(draft), guildId: guild.id, reporterId: user.id, number });
     report.status = initialStatus(report);
 
     let thread;
     try {
-        thread = await forum.threads.create({
-            name: postTitle(report),
-            message: buildReportMessage(report),
-            appliedTags: pickTags(forum.availableTags, tagNamesFor(report)),
-            reason: `Bug #${report.number} from ${user.tag}`,
-        });
+        thread = await createPost(forum, report, `Bug #${report.number} from ${user.tag}`);
     } catch (err) {
         logger.warn(`[BUG] Forum post for #${report.number} failed: ${err.message}`);
-        return interaction.editReply({ content: 'Could not create the bug post. Please open a ticket instead and tell staff.', components: [] });
+        return offerRetry(interaction, draft);
     }
     report.threadId = thread.id;
-    await report.save();
+    try {
+        await report.save();
+    } catch (err) {
+        // A post with no record behind it could never be reviewed or synced.
+        logger.error(`[BUG] Saving #${report.number} failed, removing its post:`, err);
+        await thread.delete('The report could not be saved').catch(() => {});
+        return offerRetry(interaction, draft);
+    }
 
-    const threadUrl = `https://discord.com/channels/${guild.id}/${thread.id}`;
     const review = await reviewChannel(guild);
     if (review) {
         try {
-            const related = await findRelatedReports(report);
-            const msg = await review.send(buildReviewMessage(report, threadUrl, related));
+            const msg = await review.send(await draftMessage(report));
             report.draftChannelId = review.id;
             report.draftMessageId = msg.id;
             await report.save();
@@ -536,35 +727,47 @@ async function reviewChannel(guild) {
     return getModLogChannel(guild);
 }
 
+/** Answers Discord, and puts the draft back when that answer fails. */
+async function acknowledge(interaction, draft, answer) {
+    const draftId = interaction.customId.split(':').at(-1);
+    try {
+        await answer();
+    } catch (err) {
+        // Same id as before, so the buttons still on screen keep working.
+        drafts.set(interaction.user.id, { draft, id: draftId, expires: Date.now() + DRAFT_TTL_MS });
+        throw err;
+    }
+}
+
 async function handleSubmitButton(interaction) {
-    const draft = takeDraft(interaction.user.id);
-    if (!draft) return interaction.update({ content: 'That form expired. Press Report a bug to start again.', components: [] });
-    await interaction.update({ content: 'Posting your report…', components: [] });
+    const draft = takeDraft(interaction.user.id, Date.now(), draftIdIn(interaction.customId, ID.submit));
+    if (!draft) return interaction.update({ content: EXPIRED, components: [] });
+    await acknowledge(interaction, draft, () => interaction.update({ content: 'Posting your report…', components: [] }));
     return fileReport(interaction, draft);
 }
 
 async function handleAddExtraButton(interaction) {
-    const d = drafts.get(interaction.user.id);
-    if (!d || d.expires <= Date.now()) {
-        return interaction.update({ content: 'That form expired. Press Report a bug to start again.', components: [] });
-    }
-    return interaction.showModal(buildExtraModal());
+    const draftId = draftIdIn(interaction.customId, ID.addExtra);
+    if (!peekDraft(interaction.user.id, draftId)) return interaction.update({ content: EXPIRED, components: [] });
+    return interaction.showModal(buildExtraModal(draftId));
 }
 
 async function handleExtraModal(interaction) {
-    const draft = takeDraft(interaction.user.id);
-    if (!draft) return interaction.reply(ephemeral('That form expired. Press Report a bug to start again.'));
-    draft.luaError = interaction.fields.getTextInputValue(FIELD.lua).trim().slice(0, LIMIT.lua);
+    const draft = takeDraft(interaction.user.id, Date.now(), draftIdIn(interaction.customId, ID.extraModal));
+    if (!draft) return interaction.reply(ephemeral(EXPIRED));
+    // A pasted report may already carry these, so an empty box keeps them.
+    draft.luaError = interaction.fields.getTextInputValue(FIELD.lua).trim().slice(0, LIMIT.lua) || draft.luaError || '';
     // A form opened before this field existed has no value for it.
     const contextField = interaction.fields.fields?.get(FIELD.context);
-    draft.context = String(contextField?.value || '').trim().slice(0, LIMIT.context);
+    draft.context = String(contextField?.value || '').trim().slice(0, LIMIT.context) || draft.context || '';
     const files = interaction.fields.getUploadedFiles(FIELD.shot);
     const shot = files && files.first();
     if (shot && String(shot.contentType || '').startsWith('image/')) draft.screenshotUrl = shot.url;
 
     // The modal came from the ephemeral prompt, so update that message.
-    if (interaction.isFromMessage?.()) await interaction.update({ content: 'Posting your report…', components: [] });
-    else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    await acknowledge(interaction, draft, () => (interaction.isFromMessage?.()
+        ? interaction.update({ content: 'Posting your report…', components: [] })
+        : interaction.deferReply({ flags: MessageFlags.Ephemeral })));
     return fileReport(interaction, draft);
 }
 
@@ -572,17 +775,43 @@ async function handleExtraModal(interaction) {
 // Staff review
 // ---------------------------------------------------------------------------
 
-async function setThreadState(guild, report, note) {
+async function setThreadState(guild, report, note, { rename = false } = {}) {
     const thread = report.threadId && await guild.channels.fetch(report.threadId).catch(() => null);
     if (!thread) return;
     try {
         if (thread.archived) await thread.setArchived(false);
         const forum = thread.parent;
         if (forum && forum.availableTags) await thread.setAppliedTags(pickTags(forum.availableTags, tagNamesFor(report)));
+        if (rename) await thread.setName(postTitle(report));
         if (note) await thread.send({ content: note, allowedMentions: { users: [report.reporterId] } });
     } catch (err) {
         logger.warn(`[BUG] Could not update post for #${report.number}: ${err.message}`);
     }
+}
+
+/**
+ * Building a draft can wait on GitHub for seconds. When someone reviewed it in
+ * the meantime, the late edit would bring the Approve button back on it.
+ */
+async function stillOpen(report) {
+    return Boolean(await BugReport.exists({ _id: report._id, status: { $in: ['new', 'needs_info'] } }));
+}
+
+/** Moves a draft to the addon its version points at, before anything is filed. */
+async function handleSwitchGame(interaction) {
+    const [flavor, reportId] = interaction.customId.slice(ID.game.length).split(':');
+    if (!canApprove(interaction.member, bugSettings().approverRoleIds)) {
+        return interaction.reply(ephemeral('Only Developers and Moderators can review bug drafts.'));
+    }
+    if (!FLAVORS[flavor]) return interaction.reply(ephemeral('That game is no longer supported.'));
+    await interaction.deferUpdate();
+    const report = await BugReport.findOneAndUpdate(
+        { _id: reportId, status: { $in: ['new', 'needs_info'] } }, { $set: { flavor } }, { returnDocument: 'after' },
+    ).lean();
+    if (!report) return interaction.followUp(ephemeral('This draft was already reviewed.'));
+    await setThreadState(interaction.guild, report, null, { rename: true });
+    const payload = await draftMessage(report);
+    if (await stillOpen(report)) await interaction.editReply(payload);
 }
 
 async function handleReview(interaction, approve) {
@@ -607,16 +836,16 @@ async function handleReview(interaction, approve) {
     await interaction.deferUpdate();
     const { guild, user } = interaction;
     const report = { ...claimed, status: approve ? 'filed' : 'rejected' };
-    const threadUrl = report.threadId ? `https://discord.com/channels/${guild.id}/${report.threadId}` : null;
+    const { repo } = supportSettings(process.env, report.flavor);
 
     if (approve) {
         let issue;
         try {
-            issue = await createIssue(supportSettings().repo, buildIssue(report, { postUrl: threadUrl }));
+            issue = await createIssue(repo, buildIssue(report, { postUrl: threadUrlOf(report) }));
         } catch (err) {
             logger.error(`[BUG] GitHub issue for #${report.number} failed:`, err);
             await BugReport.updateOne({ _id: reportId }, { status: claimed.status, reviewedById: null });
-            return interaction.followUp(ephemeral(`Filing on GitHub failed. ${githubFailureHint(err, supportSettings().repo)} The draft is still open.`));
+            return interaction.followUp(ephemeral(`Filing on GitHub failed. ${githubFailureHint(err, repo)} The draft is still open.`));
         }
         await BugReport.updateOne({ _id: reportId }, { issueNumber: issue.number, issueUrl: issue.url });
         await setThreadState(guild, report, `Filed on GitHub as ${issue.url}. You will get a reply here when it is closed.`);
@@ -638,13 +867,12 @@ async function handleReview(interaction, approve) {
 // ---------------------------------------------------------------------------
 
 /** The Lua error and screenshot a reply in a bug post adds, if any. */
-function extrasFromReply(message) {
+function extrasFromReply(message, text = message.content) {
     const extras = {};
-    const parsed = parseLuaError(message.content);
+    const parsed = parseLuaError(text);
     if (parsed) extras.luaError = parsed.text.slice(0, LIMIT.lua);
-    const atts = message.attachments ? [...message.attachments.values()] : [];
-    const image = atts.find(a => String(a.contentType || '').startsWith('image/'));
-    if (image) extras.screenshotUrl = image.url;
+    const image = imageUrl(message);
+    if (image) extras.screenshotUrl = image;
     return extras;
 }
 
@@ -659,7 +887,7 @@ function extrasFromReply(message) {
 async function noteBugReply(message, env = process.env) {
     const { forumId } = bugSettings(env);
     if (!forumId || message.channel?.parentId !== forumId) return false;
-    const extras = extrasFromReply(message);
+    const extras = extrasFromReply(message, await readFullText(message));
     if (!extras.luaError && !extras.screenshotUrl) return false;
 
     const current = await BugReport.findOne({ threadId: message.channelId, status: 'needs_info' }).lean();
@@ -675,11 +903,13 @@ async function noteBugReply(message, env = process.env) {
 
     await setThreadState(message.guild, report, 'Thanks, that is what staff needed. This report is tagged **New** again.');
     if (report.draftChannelId && report.draftMessageId) {
-        const threadUrl = `https://discord.com/channels/${report.guildId}/${report.threadId}`;
         const draftChannel = message.guild.channels.cache.get(report.draftChannelId);
-        const related = await findRelatedReports(report);
-        await draftChannel?.messages?.edit(report.draftMessageId, buildReviewMessage(report, threadUrl, related))
-            .catch(err => logger.warn(`[BUG] Could not refresh the draft for #${report.number}: ${err.message}`));
+        try {
+            const payload = await draftMessage(report);
+            if (await stillOpen(report)) await draftChannel?.messages?.edit(report.draftMessageId, payload);
+        } catch (err) {
+            logger.warn(`[BUG] Could not refresh the draft for #${report.number}: ${err.message}`);
+        }
     }
     logger.info(`[BUG] #${report.number} moved from Needs Info to New after a reply.`);
     return true;
@@ -691,7 +921,6 @@ async function noteBugReply(message, env = process.env) {
 
 async function syncFiledIssues(client) {
     if (!hasToken()) return;
-    const repo = supportSettings().repo;
     const guildIds = [...client.guilds.cache.keys()];
     const open = await BugReport.find({ guildId: { $in: guildIds }, status: 'filed', issueNumber: { $ne: null } })
         .sort({ updatedAt: 1 }).limit(SYNC_BATCH).lean();
@@ -699,9 +928,9 @@ async function syncFiledIssues(client) {
     for (const report of open) {
         let state;
         try {
-            state = await getIssueState(repo, report.issueNumber);
+            state = await getIssueState(reportRepo(report), report.issueNumber);
         } catch (err) {
-            logger.warn(`[BUG] Issue #${report.issueNumber} check failed: ${err.message}`);
+            logger.warn(`[BUG] Issue ${reportRepo(report)}#${report.issueNumber} check failed: ${err.message}`);
             // Back of the queue as well. A deleted or moved issue fails every
             // time, and left at the front a batch of those stopped every other
             // report from ever being checked.
@@ -718,7 +947,7 @@ async function syncFiledIssues(client) {
         if (!done) continue;
         const guild = client.guilds.cache.get(report.guildId);
         const note = status === 'fixed'
-            ? `<@${report.reporterId}> this bug is fixed in the code. It ships with the next KkthnxUI release.`
+            ? `<@${report.reporterId}> this bug is fixed in the code. It ships with the next ${supportSettings(process.env, report.flavor).productName} release.`
             : `<@${report.reporterId}> the GitHub issue for this report was closed without a fix. Staff may add a note here.`;
         if (guild) await setThreadState(guild, { ...report, status }, note);
         logger.info(`[BUG] #${report.number} marked ${status} from GitHub.`);
@@ -753,24 +982,33 @@ function startIssueSync(client) {
 // Routing
 // ---------------------------------------------------------------------------
 
+/** The buttons share the /bug cooldown, so no path dodges another. */
+async function refuseCooldown(interaction) {
+    const { allowed, retryAfterMs } = consume('bug', interaction.user.id, START_COOLDOWN_S);
+    if (allowed) return false;
+    await interaction.reply(ephemeral(`You just opened a report. Try again in ${Math.max(1, Math.ceil(retryAfterMs / 1000))}s.`));
+    return true;
+}
+
 async function handleBugButton(interaction) {
     const id = interaction.customId;
     if (id === ID.start) {
         // The panel button skipped the /bug cooldown, so it could be pressed to
         // file reports back to back. Same bucket, so neither path dodges the other.
-        const { allowed, retryAfterMs } = consume('bug', interaction.user.id, START_COOLDOWN_S);
-        if (!allowed) return interaction.reply(ephemeral(`You just opened a report. Try again in ${Math.max(1, Math.ceil(retryAfterMs / 1000))}s.`));
+        if (await refuseCooldown(interaction)) return;
         return openWizard(interaction);
     }
-    if (id === ID.addExtra) return handleAddExtraButton(interaction);
-    if (id === ID.submit) return handleSubmitButton(interaction);
+    if (id.startsWith(ID.addExtra)) return handleAddExtraButton(interaction);
+    if (id.startsWith(ID.submit)) return handleSubmitButton(interaction);
     if (id.startsWith(ID.approve)) return handleReview(interaction, true);
     if (id.startsWith(ID.reject)) return handleReview(interaction, false);
+    if (id.startsWith(ID.game)) return handleSwitchGame(interaction);
+    if (id.startsWith(ID.paste)) return handlePasteButton(interaction);
 }
 
 async function handleBugModal(interaction) {
     if (interaction.customId === ID.mainModal) return handleMainModal(interaction);
-    if (interaction.customId === ID.extraModal) return handleExtraModal(interaction);
+    if (interaction.customId.startsWith(ID.extraModal)) return handleExtraModal(interaction);
 }
 
 /** Pins the how-to post with the Report a bug button in the forum. */
@@ -780,6 +1018,59 @@ async function postPanel(guild) {
     const thread = await forum.threads.create({ name: 'How to report a bug', message: buildPanelPost() });
     await thread.pin().catch(err => logger.warn(`[BUG] Could not pin the panel post: ${err.message}`));
     return { thread };
+}
+
+const FORUM_NEEDS = ['ViewChannel', 'SendMessages', 'SendMessagesInThreads', 'ManageThreads', 'EmbedLinks', 'AttachFiles', 'ReadMessageHistory'];
+const REVIEW_NEEDS = ['ViewChannel', 'SendMessages', 'EmbedLinks', 'ReadMessageHistory'];
+
+/** Names of the permissions the bot lacks in a channel. */
+function lacking(channel, needs) {
+    const perms = channel.permissionsFor?.(channel.guild.members.me);
+    return perms ? needs.filter(n => !perms.has(PermissionFlagsBits[n])) : [];
+}
+
+/**
+ * Walks everything a report passes through on its way to GitHub, for each
+ * addon, so staff learn about a gap before a member runs into it.
+ * @returns {Promise<{ ok: boolean, text: string }[]>}
+ */
+async function checkSetup(guild, env = process.env) {
+    const out = [];
+    const add = (ok, text) => out.push({ ok, text });
+
+    const forum = forumChannel(guild, env);
+    if (!forum) {
+        add(false, 'No bug forum. Set BUG_FORUM_CHANNEL_ID to a forum channel in this server.');
+    } else {
+        const missing = lacking(forum, FORUM_NEEDS);
+        add(!missing.length, missing.length ? `<#${forum.id}>: the bot is missing ${missing.join(', ')}.` : `<#${forum.id}>: the bot can post and manage reports.`);
+        const names = new Set((forum.availableTags || []).map(t => t.name.toLowerCase()));
+        const noTag = [...new Set([...Object.values(FLAVORS), ...Object.values(STATUS_TAG)])].filter(n => !names.has(n.toLowerCase()));
+        add(!noTag.length, noTag.length ? `Forum tags to create: ${noTag.join(', ')}.` : 'All forum tags exist.');
+    }
+
+    const review = await reviewChannel(guild);
+    if (!review) {
+        add(false, 'No review channel, so no draft can be approved. Set BUG_REVIEW_CHANNEL_ID or the mod-log channel.');
+    } else {
+        const missing = lacking(review, REVIEW_NEEDS);
+        add(!missing.length, `Drafts go to <#${review.id}>${missing.length ? `, but the bot is missing ${missing.join(', ')}` : ''}.`);
+    }
+
+    const gone = bugSettings(env).approverRoleIds.filter(id => !guild.roles.cache.has(id));
+    if (gone.length) add(false, `BUG_APPROVER_ROLE_IDS lists roles that do not exist: ${gone.join(', ')}.`);
+
+    if (!hasToken(env)) add(false, 'GITHUB_TOKEN is not set, so approved reports cannot be filed.');
+    out.push(...await Promise.all(allSupportSettings(env).map(async ({ productName, repo }) => {
+        try {
+            const { hasIssues, archived } = await getRepoAccess(repo);
+            if (archived || !hasIssues) return { ok: false, text: `${productName}: ${repo} ${archived ? 'is archived' : 'has issues turned off'}.` };
+            return { ok: true, text: `${productName} reports file to ${repo}.` };
+        } catch (err) {
+            return { ok: false, text: `${productName}: ${githubFailureHint(err, repo)}` };
+        }
+    })));
+    return out;
 }
 
 function _resetDrafts() {
@@ -793,4 +1084,5 @@ module.exports = {
     buildMainModal, buildExtraModal, buildPanelPost, buildReportMessage, buildReviewMessage, imageExtension,
     openWizard, handleBugButton, handleBugModal, handleReview, syncFiledIssues, startIssueSync, postPanel,
     rankSimilar, promptWithDuplicates, errorOrigin, enrichReport, contextLines, relatedReason, findRelatedReports, githubFailureHint, extrasFromReply, noteBugReply, handleThreadDelete, START_COOLDOWN_S,
+    reportRepo, sameAddonFlavors, draftFromPaste, offerPastedReport, draftPrompt, createPost, fileReport, checkSetup,
 };

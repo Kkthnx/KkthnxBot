@@ -255,6 +255,60 @@ describe('handleAutoAnswer with a version', () => {
     });
 });
 
-test('Forever shares the Retail version line, so an old Forever version gets the nudge', () => {
-    expect(auto.outdatedVersionIn('kkthnxui forever 11.0.5 bags broken', 'v11.1.1')).toBe('11.0.5');
+describe('versions of two addons', () => {
+    const LATESTS = [
+        { settings: { key: 'retail', label: 'Retail', productName: 'KkthnxUI' }, release: { tag: '11.1.1' } },
+        { settings: { key: 'forever', label: 'Forever', productName: 'KkthnxUI Forever' }, release: { tag: '1.1.24' } },
+    ];
+    const found = text => {
+        const r = auto.findOutdated(text, LATESTS);
+        return r && `${r.settings.key} ${r.mentioned}`;
+    };
+
+    test.each([
+        ['kkthnxui forever 1.1.20 bags broken', 'forever 1.1.20'],
+        ['im on kkthnxui 1.1.20 and the bags broke', 'forever 1.1.20'],
+        ['kkthnxui retail 11.0.5 nameplates gone', 'retail 11.0.5'],
+        ['kkthnxui 11.0.5 nameplates gone', 'retail 11.0.5'],
+        ['KkthnxUI 11.1.0 takes forever to load my bags', 'retail 11.1.0'],
+        // The WoW build next to an old addon version does not hide it.
+        ['kkthnxui 1.1.20 on forever 1.60.1 is broken', 'forever 1.1.20'],
+    ])('%s -> %s', (text, expected) => expect(found(text)).toBe(expected));
+
+    test.each([
+        'kkthnxui forever 1.1.24 bags broken',
+        'kkthnxui forever with scale 1.1 looks odd',
+        'I updated KkthnxUI from 11.0.5 to 11.1.1 and now my bags do not open',
+        'KkthnxUI 11.1.1 broke my nameplates, 11.1.0 was fine',
+        'kkthnxui on retail 11.0.7 is broken',
+    ])('stays quiet: %s', text => expect(found(text)).toBeNull());
+});
+
+describe('how people really type', () => {
+    test.each([
+        'The minimap doesn\u2019t show on Forever',
+        'can\u2019t open the bags on Retail',
+        'chat isn\u2019t working for me',
+        'my bags are broken on forever',
+        'action bars broke after todays update',
+    ])('reads as a bug: %s', text => expect(auto.decide(text, [])).toEqual({ kind: 'bug' }));
+
+    test('small talk is not a bug', () => {
+        expect(auto.decide('im so broke this month lol', [])).toBeNull();
+    });
+
+    test('a greeting does not hide the question', () => {
+        expect(auto.looksLikeQuestion('hey how do i move the unit frames')).toBe(true);
+        expect(auto.looksLikeQuestion('Hello, how do I open the options')).toBe(true);
+        expect(auto.looksLikeQuestion('hidden bars look great')).toBe(false);
+    });
+
+    test.each([['moving', 'move'], ['installed', 'install'], ['updating', 'updated'], ['scaling', 'scale'], ['frames', 'frame']])(
+        '%s and %s are one word', (a, b) => expect([...auto.tokens(a)]).toEqual([...auto.tokens(b)]));
+
+    test('an entry typed on one line is not matched by the words of its answer', () => {
+        const tags = [{ _id: 1, name: 'install', content: 'Close the game, open your World of Warcraft folder, go to Retail or Forever, and drop the folder in AddOns.' }];
+        expect(auto.matchTag('why does my game freeze when I open the world map in Retail?', tags)).toBeNull();
+        expect(auto.matchTag('how do i install it?', tags)).toBe(tags[0]);
+    });
 });

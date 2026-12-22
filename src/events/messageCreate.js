@@ -11,7 +11,7 @@ const { getGuildConfig } = require('../utils/guildConfigCache');
 const { handleLuaErrorMessage } = require('../utils/luaErrors');
 const { handleAutoAnswer } = require('../utils/autoAnswer');
 const { noteTicketActivity } = require('../utils/ticketManager');
-const { noteBugReply } = require('../utils/bugReportManager');
+const { noteBugReply, offerPastedReport } = require('../utils/bugReportManager');
 const logger = require('../utils/logger');
 
 const AS = config.moderation?.antiSpam || {};
@@ -43,6 +43,14 @@ module.exports = {
             } catch (err) {
                 logger.error('Anti-spam check failed:', err);
             }
+        }
+
+        // A report copied from the addon's own bug form can be filed as it is. It
+        // holds the Lua error too, so this goes before the error cleanup.
+        try {
+            if (await offerPastedReport(message)) return;
+        } catch (err) {
+            logger.error('Pasted report check failed:', err);
         }
 
         // Long Lua error pastes move into a thread with any known fix.

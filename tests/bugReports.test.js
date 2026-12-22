@@ -13,11 +13,16 @@ jest.mock('../src/database/BugReportSchema', () => ({
     updateOne: jest.fn(async () => ({})),
     find: jest.fn(),
     findOne: jest.fn(),
+    exists: jest.fn(async () => ({ _id: 'r1' })),
 }));
 jest.mock('../src/database/BotStateSchema', () => ({ findOneAndUpdate: jest.fn(async () => ({ bugSeq: 3 })) }));
 jest.mock('../src/utils/auditLog', () => ({ getModLogChannel: jest.fn(async () => null) }));
 jest.mock('../src/utils/moderationManager', () => ({ logModAction: jest.fn(async () => {}) }));
+jest.mock('../src/utils/githubReleases', () => ({
+    getLatestRelease: jest.fn(async repo => ({ tag: repo.endsWith('-Forever') ? '1.1.24' : '11.1.1' })),
+}));
 jest.mock('../src/utils/githubIssues', () => ({
+    getRepoAccess: jest.fn(async () => ({ hasIssues: true, archived: false })),
     createIssue: jest.fn(),
     getIssueState: jest.fn(),
     hasToken: jest.fn(() => true),
@@ -273,6 +278,7 @@ describe('githubFailureHint', () => {
         expect(bug.githubFailureHint({ status: 401 }, 'o/r')).toMatch(/rejected the token/);
         expect(bug.githubFailureHint({ status: 403 }, 'o/r')).toMatch(/Issues: Read and write/);
         expect(bug.githubFailureHint({ status: 404 }, 'o/r')).toMatch(/cannot see o\/r/);
+        expect(bug.githubFailureHint({ status: 404 }, 'Kkthnx-Wow/KkthnxUI-Forever')).toMatch(/SUPPORT_FOREVER_GITHUB_REPO/);
         expect(bug.githubFailureHint({ status: 500, message: 'GitHub API 500' }, 'o/r')).toBe('GitHub API 500');
     });
 });

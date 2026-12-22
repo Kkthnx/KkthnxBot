@@ -16,9 +16,14 @@ const API = 'https://api.github.com';
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 8000;
 const MAX_CACHE_ENTRIES = 16;
+// After a failure the stale answer is served this long before asking again, so
+// an outage never costs every caller a full request timeout.
+const RETRY_AFTER_FAILURE_MS = 60 * 1000;
 
 // key -> { at, value }. Bounded, since keys include the repo and page size.
 const cache = new Map();
+// key -> promise, so callers that arrive together share one request.
+const inFlight = new Map();
 
 function headers() {
     const h = {
@@ -75,9 +80,16 @@ async function fetchJson(path) {
     return res.json();
 }
 
-async function cached(key, load) {
+function cached(key, load) {
     const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
+    if (hit && Date.now() - hit.at < CACHE_TTL_MS) return Promise.resolve(hit.value);
+    if (!inFlight.has(key)) {
+        inFlight.set(key, refresh(key, hit, load).finally(() => inFlight.delete(key)));
+    }
+    return inFlight.get(key);
+}
+
+async function refresh(key, hit, load) {
     try {
         const value = await load();
         cache.delete(key);
@@ -88,6 +100,7 @@ async function cached(key, load) {
         // A stale answer beats no answer when GitHub is down or rate limited.
         if (hit) {
             logger.warn(`[GITHUB] ${err.message}, serving cached result.`);
+            hit.at = Date.now() - CACHE_TTL_MS + RETRY_AFTER_FAILURE_MS;
             return hit.value;
         }
         throw err;
@@ -110,6 +123,7 @@ function getRecentReleases(repo, count = 3) {
 
 function _clearCache() {
     cache.clear();
+    inFlight.clear();
 }
 
 module.exports = { getLatestRelease, getRecentReleases, summarizeRelease, trimNotes, _clearCache, CACHE_TTL_MS, headers, API, REQUEST_TIMEOUT_MS };

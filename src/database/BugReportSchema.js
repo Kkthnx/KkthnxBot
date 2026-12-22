@@ -20,11 +20,14 @@ const bugReportSchema = new mongoose.Schema({
     addonVersion: { type: String, default: '' },
     summary: { type: String, required: true },
     steps: { type: String, default: '' },
+    expected: { type: String, default: '' },
     luaError: { type: String, default: '' },
     screenshotUrl: { type: String, default: null },
     // What the player was doing, in their words, and the Wowhead links found
     // anywhere in the report. Reports on the same quest or item are grouped.
     context: { type: String, default: '' },
+    // Locale and addon-alone answer from the in-game form, when it was used.
+    setup: { type: String, default: '' },
     gameRefs: { type: [{ _id: false, type: { type: String }, id: Number, url: String }], default: [] },
     // The KkthnxUI module and file:line the Lua error points at, when it does.
     module: { type: String, default: '' },
