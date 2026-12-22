@@ -51,6 +51,10 @@ const DEFAULT_IDLE_HOURS = 72;
 const IDLE_GRACE_MS = 24 * 60 * 60 * 1000;
 const IDLE_CHECK_MS = 30 * 60 * 1000;
 const ACTIVITY_WRITE_MS = 60 * 1000;
+// How long a new ticket may wait for its channel before it counts as failed.
+const OPENING_GRACE_MS = 2 * 60 * 1000;
+// Well past the longest normal close, so the sweep never races a running one.
+const STUCK_CLOSE_MS = 10 * 60 * 1000;
 
 // ---------------------------------------------------------------------------
 // Settings and pure helpers
@@ -126,6 +130,7 @@ function formatTranscript(ticket, messages, guildName) {
     const header = [
         `Ticket #${ticket.number} (${TYPES[ticket.type]?.label || ticket.type}) in ${guildName}`,
         `Opened by ${ticket.openerId} at ${new Date(ticket.createdAt || Date.now()).toISOString()}`,
+        `Version: ${ticket.version || 'Not given'}`,
         `Messages: ${messages.length}`,
         '',
     ];
@@ -179,7 +184,7 @@ function buildModal(type) {
             new ActionRowBuilder().addComponents(new TextInputBuilder()
                 .setCustomId(INPUT.version).setLabel('KkthnxUI version and game flavor')
                 .setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(VERSION_MAX)
-                .setPlaceholder('For example 11.1.1, Retail or Forever')),
+                .setPlaceholder('For example Retail 11.1.1 or Forever 1.1.24')),
         );
 }
 
@@ -212,16 +217,27 @@ function buildOpening(ticket) {
 
 const ephemeral = content => ({ content, flags: MessageFlags.Ephemeral });
 
-/** An open record whose channel is gone is closed, so the member is not stuck. */
 // Seconds between two tickets opened by the same member.
 const OPEN_COOLDOWN_S = 120;
 
+/**
+ * The member's open ticket, or null. An open record whose channel is gone is
+ * closed, so the member is not stuck. One with no channel yet is still being
+ * opened: closing it here left a live channel that nothing could close.
+ */
 async function findLiveOpenTicket(guild, openerId) {
     const open = await Ticket.findOne({ guildId: guild.id, openerId, status: 'open' }).lean();
     if (!open) return null;
     if (open.channelId && guild.channels.cache.has(open.channelId)) return open;
+    if (!open.channelId && Date.now() - new Date(open.createdAt || 0).getTime() < OPENING_GRACE_MS) return open;
     await Ticket.updateOne({ _id: open._id, status: 'open' }, { status: 'closed', closeReason: 'Channel missing', closedAt: new Date() });
     return null;
+}
+
+function alreadyOpenText(ticket) {
+    return ticket.channelId
+        ? `You already have an open ticket: <#${ticket.channelId}>`
+        : 'Your ticket is still being opened. The channel shows up in a moment.';
 }
 
 // A form has to be the first answer, within Discord's 3 seconds, and a slow
@@ -245,7 +261,7 @@ async function handleOpenButton(interaction) {
     if (existing === TIMED_OUT) {
         logger.warn(`[TICKET] Open-ticket check for ${interaction.user.id} took over ${OPEN_CHECK_BUDGET_MS}ms, opening the form anyway.`);
     } else if (existing) {
-        return interaction.reply(ephemeral(`You already have an open ticket: <#${existing.channelId}>`));
+        return interaction.reply(ephemeral(alreadyOpenText(existing)));
     }
     return interaction.showModal(buildModal(type));
 }
@@ -270,7 +286,7 @@ async function handleModalSubmit(interaction) {
     const version = (interaction.fields.getTextInputValue(INPUT.version) || '').trim().slice(0, VERSION_MAX);
 
     const existing = await findLiveOpenTicket(guild, user.id);
-    if (existing) return interaction.editReply(`You already have an open ticket: <#${existing.channelId}>`);
+    if (existing) return interaction.editReply(alreadyOpenText(existing));
 
     // Opening and closing in a loop made a new staff-visible channel each time.
     const { allowed, retryAfterMs } = consume('ticket-open', user.id, OPEN_COOLDOWN_S);
@@ -341,12 +357,13 @@ async function closableTicket(interaction) {
 }
 
 async function handleCloseButton(interaction) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const { error } = await closableTicket(interaction);
-    if (error) return interaction.reply(ephemeral(error));
+    if (error) return interaction.editReply(error);
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(ID.confirm).setLabel('Close and save transcript').setStyle(ButtonStyle.Danger),
     );
-    return interaction.reply({ content: 'Close this ticket? The channel is deleted after the transcript is saved.', components: [row], flags: MessageFlags.Ephemeral });
+    return interaction.editReply({ content: 'Close this ticket? The channel is deleted after the transcript is saved.', components: [row] });
 }
 
 async function fetchAllMessages(channel) {
@@ -373,15 +390,22 @@ async function transcriptDestination(guild) {
  * Closes the ticket in this channel. The record is flipped to closed first so
  * two clicks cannot both run this, and flipped back if the transcript cannot
  * be saved, because deleting the channel then would lose the conversation.
+ *
+ * Discord is answered before the database is touched. A slow lookup used to
+ * run out the 3 seconds after the record was already closed, and the failed
+ * reply then stopped the transcript and left the channel stuck.
  */
 async function closeTicket(interaction, reason = null) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const { ticket, error } = await closableTicket(interaction);
-    if (error) return interaction.reply(ephemeral(error));
+    if (error) return interaction.editReply(error);
     const { guild, channel, user } = interaction;
 
     const claimed = await claimForClose(ticket._id, user.id, reason);
-    if (!claimed) return interaction.reply(ephemeral('This ticket is already closing.'));
-    await interaction.reply({ content: 'Saving the transcript and closing this ticket.' });
+    if (!claimed) return interaction.editReply('This ticket is already closing.');
+    // Neither notice may stop the close now that the record is claimed.
+    await interaction.editReply('Closing this ticket.').catch(() => {});
+    await channel.send('Saving the transcript and closing this ticket.').catch(() => {});
 
     const problem = await finishClose({ guild, channel, ticket: claimed, closer: user, reason });
     if (problem) return interaction.followUp(problem);
@@ -391,7 +415,7 @@ async function closeTicket(interaction, reason = null) {
 function claimForClose(ticketId, closerId, reason) {
     return Ticket.findOneAndUpdate(
         { _id: ticketId, status: 'open' },
-        { status: 'closed', closedById: closerId, closeReason: reason, closedAt: new Date() },
+        { status: 'closed', closedById: closerId, closeReason: reason, closedAt: new Date(), closePending: true, transcriptLastMessageId: null },
         { returnDocument: 'after' },
     ).lean();
 }
@@ -404,7 +428,7 @@ function claimForClose(ticketId, closerId, reason) {
 async function finishClose({ guild, channel, ticket, closer, reason }) {
     const reopen = () => Ticket.updateOne(
         { _id: ticket._id },
-        { status: 'open', closedById: null, closeReason: null, closedAt: null },
+        { status: 'open', closedById: null, closeReason: null, closedAt: null, closePending: false },
     ).catch(err => logger.error(`[TICKET] Could not reopen #${ticket.number} after a failed close:`, err));
 
     const destination = await transcriptDestination(guild);
@@ -413,8 +437,9 @@ async function finishClose({ guild, channel, ticket, closer, reason }) {
         return 'No transcript channel is set (TICKET_TRANSCRIPT_CHANNEL_ID or the mod-log), so the ticket stays open.';
     }
     let text;
+    let messages;
     try {
-        const messages = await fetchAllMessages(channel);
+        messages = await fetchAllMessages(channel);
         text = formatTranscript(ticket, messages, guild.name);
         const file = new AttachmentBuilder(Buffer.from(text, 'utf8'), { name: `ticket-${String(ticket.number).padStart(4, '0')}.txt` });
         const embed = brandedEmbed({ color: COLORS.neutral, footer: footerFor('Support') })
@@ -433,6 +458,11 @@ async function finishClose({ guild, channel, ticket, closer, reason }) {
         return 'The transcript could not be saved, so the ticket stays open. Check the bot can post files in the transcript channel.';
     }
 
+    // If this write fails the sweep saves the transcript again, which is better
+    // than deleting a channel on a guess. Discord returns the newest first.
+    await Ticket.updateOne({ _id: ticket._id }, { transcriptLastMessageId: messages[0]?.id ?? null })
+        .catch(err => logger.warn(`[TICKET] Could not mark the transcript of #${ticket.number} as saved: ${err.message}`));
+
     await logModAction({
         guild, moderator: closer, title: `Ticket #${ticket.number} closed`,
         fields: [
@@ -443,11 +473,18 @@ async function finishClose({ guild, channel, ticket, closer, reason }) {
     logger.info(`[TICKET] #${ticket.number} closed by ${closer.id}.`);
     await sendTranscriptToOpener(guild, ticket, text);
 
-    setTimeout(() => {
-        channel.delete(`Ticket #${ticket.number} closed by ${closer.tag}`)
-            .catch(err => logger.warn(`[TICKET] Could not delete channel for #${ticket.number}: ${err.message}`));
-    }, DELETE_DELAY_MS);
+    setTimeout(() => deleteTicketChannel(channel, ticket, closer), DELETE_DELAY_MS);
     return null;
+}
+
+/** Last step of a close. A failed delete stays pending for the sweep. */
+async function deleteTicketChannel(channel, ticket, closer) {
+    try {
+        await channel.delete(`Ticket #${ticket.number} closed by ${closer.tag}`);
+        await Ticket.updateOne({ _id: ticket._id }, { closePending: false });
+    } catch (err) {
+        logger.warn(`[TICKET] Could not finish closing #${ticket.number}: ${err.message}`);
+    }
 }
 
 /**
@@ -513,6 +550,7 @@ async function handleClaimButton(interaction) {
     if (!isStaff(interaction.member, staffRoleIds)) {
         return interaction.reply(ephemeral('Only support staff can claim a ticket.'));
     }
+    await interaction.deferUpdate();
     const ticket = await Ticket.findOneAndUpdate(
         { channelId: interaction.channelId, status: 'open', claimedById: null },
         { claimedById: interaction.user.id },
@@ -520,13 +558,13 @@ async function handleClaimButton(interaction) {
     ).lean();
     if (!ticket) {
         const current = await Ticket.findOne({ channelId: interaction.channelId, status: 'open' }, { claimedById: 1 }).lean();
-        return interaction.reply(ephemeral(current?.claimedById
+        return interaction.followUp(ephemeral(current?.claimedById
             ? `<@${current.claimedById}> is already handling this ticket.`
             : 'This is not an open ticket channel.'));
     }
     // Rebuild the opening post so the button and the "Handled by" line agree.
     const { embeds, components } = buildOpening(ticket);
-    await interaction.update({ embeds, components });
+    await interaction.editReply({ embeds, components });
     await interaction.followUp({
         content: `<@${interaction.user.id}> is handling this ticket.`,
         allowedMentions: { parse: [] },
@@ -627,12 +665,52 @@ async function sweepIdleTickets(client, env = process.env, now = Date.now()) {
     }
 }
 
-function startIdleTicketSweep(client, env = process.env) {
-    if (!ticketSettings(env).idleHours) {
-        logger.info('[TICKET] TICKET_IDLE_HOURS is 0, idle tickets stay open.');
-        return null;
+/** Whether anything was written after the saved transcript, or none was saved. */
+function transcriptIsBehind(ticket, channel) {
+    if (!ticket.transcriptLastMessageId) return true;
+    return Boolean(channel.lastMessageId) && BigInt(channel.lastMessageId) > BigInt(ticket.transcriptLastMessageId);
+}
+
+/**
+ * Finishes closes that a restart or an error cut short. Those records are
+ * closed, so no button works in their channel and nothing else picks them up.
+ * The channel only goes once a transcript covers everything written in it.
+ */
+async function finishStuckCloses(client, now = Date.now()) {
+    const guildIds = [...client.guilds.cache.keys()];
+    if (!guildIds.length) return;
+    const stuck = await Ticket.find({
+        guildId: { $in: guildIds }, status: 'closed', closePending: true, closedAt: { $lt: new Date(now - STUCK_CLOSE_MS) },
+    }).limit(10).lean();
+
+    for (const t of stuck) {
+        const guild = client.guilds.cache.get(t.guildId);
+        if (!guild || guild.available === false) continue;
+        const channel = client.channels.cache.get(t.channelId);
+        if (!channel) {
+            await Ticket.updateOne({ _id: t._id }, { closePending: false });
+            continue;
+        }
+        const closer = { id: t.closedById || client.user.id, tag: t.closedById || client.user.tag };
+        if (transcriptIsBehind(t, channel)) {
+            // Only logged: reopening can fail too, and then a notice in the
+            // channel would repeat on every sweep.
+            const problem = await finishClose({ guild, channel, ticket: t, closer, reason: t.closeReason });
+            if (problem) logger.warn(`[TICKET] Could not finish closing #${t.number}: ${problem}`);
+        } else {
+            await deleteTicketChannel(channel, t, closer);
+        }
     }
-    return startPolling({ name: 'TICKET_IDLE', task: () => sweepIdleTickets(client, env), intervalMs: IDLE_CHECK_MS, immediate: true, delayMs: 5 * 60 * 1000 });
+}
+
+function startIdleTicketSweep(client, env = process.env) {
+    if (!ticketSettings(env).idleHours) logger.info('[TICKET] TICKET_IDLE_HOURS is 0, idle tickets stay open.');
+    // Runs even with the idle close off, because a close can still be cut short.
+    const task = async () => {
+        await finishStuckCloses(client).catch(err => logger.error('[TICKET] Finishing stuck closes failed:', err));
+        await sweepIdleTickets(client, env);
+    };
+    return startPolling({ name: 'TICKET_IDLE', task, intervalMs: IDLE_CHECK_MS, immediate: true, delayMs: 5 * 60 * 1000 });
 }
 
 async function handleTicketButton(interaction) {
@@ -681,5 +759,5 @@ module.exports = {
     ticketSettings, channelNameFor, looksLikeTicket, isStaff, buildOverwrites, formatTranscript, sendTranscriptToOpener, setTicketGuest,
     buildPanel, buildModal, buildOpening,
     handleTicketButton, handleModalSubmit, closeTicket, handleChannelDelete, closeTicketForLeaver,
-    noteTicketActivity, idleQueries, sweepIdleTickets, startIdleTicketSweep,
+    noteTicketActivity, idleQueries, sweepIdleTickets, finishStuckCloses, startIdleTicketSweep,
 };

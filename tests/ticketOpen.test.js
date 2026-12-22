@@ -60,3 +60,12 @@ test('a second ticket within the cooldown is refused before any channel is made'
     expect(again.guild.channels.create).not.toHaveBeenCalled();
     expect(Ticket.create).toHaveBeenCalledTimes(1);
 });
+
+test('a second form while the first channel is being made leaves the first ticket open', async () => {
+    Ticket.findOne.mockReturnValueOnce({ lean: async () => ({ _id: 'x', status: 'open', channelId: null, createdAt: new Date() }) });
+    const again = submit();
+    await tm.handleModalSubmit(again);
+    expect(Ticket.updateOne).not.toHaveBeenCalled();
+    expect(Ticket.create).not.toHaveBeenCalled();
+    expect(again.editReply.mock.calls[0][0]).toMatch(/being opened/);
+});

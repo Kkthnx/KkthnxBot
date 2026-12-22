@@ -77,6 +77,11 @@ describe('pure helpers', () => {
     });
 });
 
+test('the transcript header names the version the member gave', () => {
+    expect(tm.formatTranscript({ ...OPEN, version: '11.1.1 Forever' }, [], 'G')).toContain('Version: 11.1.1 Forever');
+    expect(tm.formatTranscript(OPEN, [], 'G')).toContain('Version: Not given');
+});
+
 describe('builders', () => {
     test('panel has one button per type and they route to open', () => {
         const json = tm.buildPanel().components[0].toJSON();
@@ -104,6 +109,7 @@ function closeInteraction({ userId = 'u1', staff = false } = {}) {
         id: 'c1',
         messages: { fetch: jest.fn(async () => Object.assign(new Map(), { last: () => null })) },
         delete: jest.fn(async () => {}),
+        send: jest.fn(async () => {}),
     };
     return {
         channelId: 'c1',
@@ -111,7 +117,8 @@ function closeInteraction({ userId = 'u1', staff = false } = {}) {
         guild: { id: 'g', name: 'KkthnxUI', channels: { cache: new Map() }, client: { users: { fetch: jest.fn(async () => opener) } } },
         user: { id: userId, tag: userId },
         member: { permissions: { has: () => staff }, roles: { cache: new Map() } },
-        reply: jest.fn(async () => {}),
+        deferReply: jest.fn(async () => {}),
+        editReply: jest.fn(async () => {}),
         followUp: jest.fn(async () => {}),
     };
 }
@@ -122,7 +129,7 @@ describe('closeTicket', () => {
         Ticket.findOne.mockReturnValue(lean(OPEN));
         const i = closeInteraction({ userId: 'u2' });
         await tm.closeTicket(i);
-        expect(i.reply.mock.calls[0][0].content).toMatch(/Only the member/);
+        expect(i.editReply.mock.calls[0][0]).toMatch(/Only the member/);
         expect(Ticket.findOneAndUpdate).not.toHaveBeenCalled();
     });
 
@@ -131,7 +138,7 @@ describe('closeTicket', () => {
         Ticket.findOneAndUpdate.mockReturnValue(lean(null));
         const i = closeInteraction();
         await tm.closeTicket(i);
-        expect(i.reply.mock.calls[0][0].content).toMatch(/already closing/);
+        expect(i.editReply.mock.calls[0][0]).toMatch(/already closing/);
     });
 
     test('no transcript destination reopens the ticket and keeps the channel', async () => {
@@ -171,7 +178,99 @@ describe('closeTicket', () => {
     });
 });
 
+describe('closing inside the reply window', () => {
+    test('close answers Discord before it touches the database', async () => {
+        const i = closeInteraction();
+        i.deferReply.mockRejectedValue(new Error('Unknown interaction'));
+        await expect(tm.closeTicket(i)).rejects.toThrow('Unknown interaction');
+        expect(Ticket.findOne).not.toHaveBeenCalled();
+        expect(Ticket.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    test('a failed edit after the claim still saves the transcript', async () => {
+        jest.useFakeTimers();
+        const send = jest.fn(async () => {});
+        Ticket.findOne.mockReturnValue(lean(OPEN));
+        Ticket.findOneAndUpdate.mockReturnValue(lean({ ...OPEN, status: 'closed' }));
+        getModLogChannel.mockResolvedValue({ send });
+        const i = closeInteraction();
+        i.editReply.mockRejectedValue(new Error('network'));
+        i.channel.send.mockRejectedValue(new Error('network'));
+        await tm.closeTicket(i);
+        expect(send).toHaveBeenCalledTimes(1);
+        jest.runAllTimers();
+        jest.useRealTimers();
+    });
+
+    test('the close button defers before the lookup', async () => {
+        Ticket.findOne.mockReturnValue(lean(OPEN));
+        const i = { ...closeInteraction(), customId: tm.ID.close };
+        await tm.handleTicketButton(i);
+        expect(i.deferReply.mock.invocationCallOrder[0]).toBeLessThan(Ticket.findOne.mock.invocationCallOrder[0]);
+        expect(i.editReply.mock.calls[0][0].components).toHaveLength(1);
+    });
+
+    test('a close marks itself pending, then records how far the transcript reached, then finishes', async () => {
+        jest.useFakeTimers();
+        Ticket.findOne.mockReturnValue(lean(OPEN));
+        Ticket.findOneAndUpdate.mockReturnValue(lean({ ...OPEN, status: 'closed' }));
+        getModLogChannel.mockResolvedValue({ send: jest.fn(async () => {}) });
+        const i = closeInteraction();
+        const last = { id: '900', createdTimestamp: 1, content: 'bye', embeds: [] };
+        i.channel.messages.fetch.mockResolvedValue(Object.assign(new Map([['900', last]]), { last: () => last }));
+        await tm.closeTicket(i);
+        expect(Ticket.findOneAndUpdate.mock.calls[0][1]).toMatchObject({ status: 'closed', closePending: true });
+        expect(Ticket.updateOne).toHaveBeenCalledWith({ _id: 'x' }, { transcriptLastMessageId: '900' });
+        expect(Ticket.updateOne).not.toHaveBeenCalledWith({ _id: 'x' }, { closePending: false });
+        await jest.runAllTimersAsync();
+        expect(Ticket.updateOne).toHaveBeenCalledWith({ _id: 'x' }, { closePending: false });
+        jest.useRealTimers();
+    });
+
+    test('a channel that could not be deleted stays pending', async () => {
+        jest.useFakeTimers();
+        Ticket.findOne.mockReturnValue(lean(OPEN));
+        Ticket.findOneAndUpdate.mockReturnValue(lean({ ...OPEN, status: 'closed' }));
+        getModLogChannel.mockResolvedValue({ send: jest.fn(async () => {}) });
+        const i = closeInteraction();
+        i.channel.delete.mockRejectedValue(new Error('500'));
+        await tm.closeTicket(i);
+        await jest.runAllTimersAsync();
+        expect(Ticket.updateOne).not.toHaveBeenCalledWith({ _id: 'x' }, { closePending: false });
+        jest.useRealTimers();
+    });
+});
+
 describe('opening', () => {
+    test('a ticket whose channel is still being made is left open', async () => {
+        Ticket.findOne.mockReturnValue(lean({ ...OPEN, channelId: null, createdAt: new Date() }));
+        const i = {
+            customId: 'ticket:open:bug',
+            user: { id: 'u1' },
+            guild: { id: 'g', channels: { cache: new Map() } },
+            reply: jest.fn(async () => {}),
+            showModal: jest.fn(),
+        };
+        await tm.handleTicketButton(i);
+        expect(Ticket.updateOne).not.toHaveBeenCalled();
+        expect(i.showModal).not.toHaveBeenCalled();
+        expect(i.reply.mock.calls[0][0].content).toMatch(/being opened/);
+    });
+
+    test('a ticket that never got its channel is closed once it is old', async () => {
+        Ticket.findOne.mockReturnValue(lean({ ...OPEN, channelId: null, createdAt: new Date(Date.now() - 10 * 60 * 1000) }));
+        const i = {
+            customId: 'ticket:open:bug',
+            user: { id: 'u1' },
+            guild: { id: 'g', channels: { cache: new Map() } },
+            reply: jest.fn(async () => {}),
+            showModal: jest.fn(async () => {}),
+        };
+        await tm.handleTicketButton(i);
+        expect(Ticket.updateOne).toHaveBeenCalledWith({ _id: 'x', status: 'open' }, expect.objectContaining({ status: 'closed' }));
+        expect(i.showModal).toHaveBeenCalled();
+    });
+
     test('a member with a live ticket is pointed at it instead of a new form', async () => {
         Ticket.findOne.mockReturnValue(lean(OPEN));
         const i = {

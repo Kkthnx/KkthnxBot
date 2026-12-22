@@ -21,6 +21,12 @@ const ticketSchema = new mongoose.Schema({
     closedById: { type: String, default: null },
     closeReason: { type: String, default: null },
     closedAt: { type: Date, default: null },
+    // Set while a close still has a transcript to save or a channel to delete,
+    // so one cut short by a restart gets finished. Records from before this
+    // field lack it and count as finished.
+    closePending: { type: Boolean, default: false },
+    // Newest message in the saved transcript. Null means none was saved.
+    transcriptLastMessageId: { type: String, default: null },
     // The staff member handling it, set by the Claim button.
     claimedById: { type: String, default: null },
     // Last message from a person in the channel, and when the idle warning went
@@ -32,6 +38,7 @@ const ticketSchema = new mongoose.Schema({
 ticketSchema.index({ guildId: 1, number: 1 }, { unique: true });
 ticketSchema.index({ channelId: 1 });
 ticketSchema.index({ status: 1, lastActivityAt: 1 });
+ticketSchema.index({ closePending: 1, closedAt: 1 }, { partialFilterExpression: { closePending: true } });
 // One open ticket per member. The unique partial index makes this hold even
 // when two button clicks race each other.
 ticketSchema.index(
