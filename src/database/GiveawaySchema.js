@@ -22,11 +22,17 @@ const giveawaySchema = new mongoose.Schema({
     entries: { type: [String], default: [] },
     ended: { type: Boolean, default: false },
     winners: { type: [String], default: [] },
+    // When the winners were pinged. Null on an ended giveaway means they still
+    // have to be. Giveaways from before this field lack it and are left alone.
+    announcedAt: { type: Date, default: null },
 }, { timestamps: true });
 
 // Scheduler query: live giveaways in this shard's guilds whose time is up.
 // guildId leads because every query filters on it first (equality fields
 // before the range field, so the planner can use the whole key).
 giveawaySchema.index({ guildId: 1, ended: 1, endsAt: 1 });
+
+// Scheduler query: ended giveaways whose winners were not pinged yet.
+giveawaySchema.index({ guildId: 1, ended: 1, announcedAt: 1 });
 
 module.exports = mongoose.model('Giveaway', giveawaySchema);

@@ -84,3 +84,33 @@ describe('starboard concurrency', () => {
         expect(starChannel.send).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('a failed fetch is not a deleted post', () => {
+    const gone = Object.assign(new Error('Unknown Message'), { code: 10008 });
+    const busy = Object.assign(new Error('Service Unavailable'), { status: 503 });
+
+    test.each([
+        ['the post is gone', gone, 3, 1],
+        ['Discord is unavailable', busy, 3, 0],
+        ['the post is gone and stars fell below the threshold', gone, 1, 1],
+        ['Discord is unavailable and stars fell below the threshold', busy, 1, 0],
+    ])('%s', async (_label, error, count, deletes) => {
+        const { reaction, starChannel } = makeReaction({ count });
+        Starboard.findOne.mockResolvedValue({ starboardMessageId: 'post-1' });
+        starChannel.messages = { fetch: jest.fn().mockRejectedValue(error) };
+        await syncStarboard(reaction);
+        expect(Starboard.deleteOne).toHaveBeenCalledTimes(deletes);
+    });
+
+    test('an unreadable star count does not take the post down', async () => {
+        const { reaction, starChannel } = makeReaction({ count: null });
+        reaction.partial = true;
+        reaction.fetch = jest.fn().mockRejectedValue(busy);
+        Starboard.findOne.mockResolvedValue({ starboardMessageId: 'post-1' });
+        const post = { delete: jest.fn(async () => {}) };
+        starChannel.messages = { fetch: jest.fn().mockResolvedValue(post) };
+        await syncStarboard(reaction);
+        expect(post.delete).not.toHaveBeenCalled();
+        expect(Starboard.deleteOne).not.toHaveBeenCalled();
+    });
+});

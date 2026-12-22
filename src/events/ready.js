@@ -5,11 +5,8 @@
  * prohibited. See the LICENSE file for full terms.
  */
 
-const { ActivityType } = require('discord.js');
 const { getGuildConfig } = require('../utils/guildConfigCache');
 const logger = require('../utils/logger');
-
-const STATUS = 'Helping with KkthnxUI, try /faq';
 
 module.exports = {
     name: 'clientReady',
@@ -29,15 +26,6 @@ module.exports = {
         // Runs once, on shard 0.
         if (process.env.AUTO_DEPLOY !== 'false' && (!client.shard || client.shard.ids.includes(0))) {
             await require('../utils/registerCommands').registerGuildCommands(client);
-        }
-
-        try {
-            client.user.setPresence({
-                activities: [{ name: 'Custom Status', type: ActivityType.Custom, state: STATUS }],
-                status: 'online',
-            });
-        } catch (err) {
-            logger.warn(`[STATUS] Failed to set presence: ${err.message}`);
         }
 
         // Schedulers. Each one handles its own errors.

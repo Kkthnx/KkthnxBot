@@ -6,11 +6,12 @@
  */
 
 require('dotenv').config({ quiet: true });
-const { Client, GatewayIntentBits, Collection, Options, Partials } = require('discord.js');
+const { Client, Collection } = require('discord.js');
 const mongoose = require('mongoose');
 const fs = require('fs');
 const path = require('path');
 const logger = require('./utils/logger');
+const { buildClientOptions } = require('./utils/clientOptions');
 
 // ---------------------------------------------------------------------------
 // Global error handlers, prevents the bot from dying on unhandled rejections
@@ -23,42 +24,8 @@ process.on('uncaughtException', (err) => {
     process.exit(1);
 });
 
-// 1. Initialize the Client with required Intents
-const client = new Client({
-    intents: [
-        GatewayIntentBits.Guilds,
-        GatewayIntentBits.GuildMessages,
-        GatewayIntentBits.MessageContent,
-        GatewayIntentBits.GuildMembers,
-        GatewayIntentBits.GuildMessageReactions,
-        // Needed for guildAuditLogEntryCreate. Not a privileged intent.
-        GatewayIntentBits.GuildModeration,
-    ],
-    // Partials let reaction events fire for messages that aren't cached
-    // (e.g. older messages), which the starboard relies on. GuildMember lets
-    // guildMemberRemove fire for members the bot has not seen since it booted,
-    // so a leaver's open ticket still closes after a restart.
-    partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.GuildMember],
-    // Bound the largest caches so long uptimes can't grow unbounded (OOM guard).
-    makeCache: Options.cacheWithLimits({
-        ...Options.DefaultMakeCacheSettings,
-        MessageManager: 100,                // keep at most 100 messages per channel
-        ReactionManager: 0,
-        GuildInviteManager: 0,
-    }),
-    // Periodically reclaim memory from inactive cached objects.
-    sweepers: {
-        ...Options.DefaultSweeperSettings,
-        messages: {
-            interval: 600,                  // every 10 minutes
-            lifetime: 3600,                 // drop messages older than 1 hour (so more deletes log with content)
-        },
-        users: {
-            interval: 3600,                 // every hour
-            filter: () => (user) => user.id !== client.user?.id,
-        },
-    },
-});
+// 1. Initialize the Client. Intents, partials and cache limits are in utils/clientOptions.js
+const client = new Client(buildClientOptions(() => client.user?.id));
 
 // Client & Shard Error Handlers (prevents websocket disconnects from crashing)
 client.on('error', err => logger.error('[CLIENT_ERROR]', err));
@@ -191,7 +158,13 @@ loadCommandFiles(commandsPath);
 // 5. Log in to Discord
 client.login(process.env.TOKEN)
     .then(() => logger.info('KkthnxBot is online and running!'))
-    .catch((err) => logger.error('Failed to login:', err));
+    .catch((err) => {
+        logger.error('Failed to login:', err);
+        // Nothing retries a failed login, so staying up would leave a process
+        // that looks alive and never connects. The shard manager starts a new
+        // one, and backs off between tries (see utils/shardSupervisor.js).
+        process.exit(1);
+    });
 
 // 6. Graceful shutdown. Close the gateway first so no new event arrives
 // mid-teardown, then close the database.

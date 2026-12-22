@@ -9,6 +9,7 @@ require('dotenv').config({ quiet: true });
 const { ShardingManager } = require('discord.js');
 const path = require('path');
 const { backoffFor, describeSpawnError } = require('./src/utils/spawnBackoff');
+const { superviseShard } = require('./src/utils/shardSupervisor');
 
 // Fail here with a clear message. A shard that exits on a missing variable
 // would just be respawned into the same failure.
@@ -25,26 +26,24 @@ const manager = new ShardingManager(path.join(__dirname, 'src/index.js'), {
     // host IP, and one shard is plenty until the bot nears 2,500 guilds. Set
     // SHARD_COUNT to a number to change it, or to 'auto' to let Discord decide.
     totalShards: process.env.SHARD_COUNT === 'auto' ? 'auto' : (Number.parseInt(process.env.SHARD_COUNT, 10) || 1),
-    // Respawn a shard automatically if its process dies.
-    respawn: true,
+    // superviseShard respawns, with a backoff discord.js does not have.
+    respawn: false,
 });
 
 manager.on('shardCreate', shard => {
     console.log(`[SHARD] Launched shard ${shard.id}`);
-    shard.on('ready', () => console.log(`[SHARD] Shard ${shard.id} is ready`));
-    shard.on('disconnect', () => console.warn(`[SHARD] Shard ${shard.id} disconnected`));
-    shard.on('reconnecting', () => console.log(`[SHARD] Shard ${shard.id} reconnecting`));
-    shard.on('death', proc => console.error(`[SHARD] Shard ${shard.id} died (exit ${proc?.exitCode ?? '?'}), respawning`));
+    superviseShard(shard);
 });
 
 // On host stop, pass the stop on to each shard before exiting. A forked shard
 // does not die with this process, so exiting alone could leave it logged in
-// and skip its own shutdown (gateway close, database close). kill() also
-// drops the respawn listener, so the shard is not started again.
+// and skip its own shutdown (gateway close, database close). The
+// respawn that a stop schedules never runs, since this process exits right after.
 for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {
         console.log(`[SHARD] ${signal} received, shutting down`);
         for (const shard of manager.shards.values()) {
+            if (!shard.process) continue; // dead and waiting to be respawned
             try { shard.kill(); } catch (err) { console.error(`[SHARD] Could not stop shard ${shard.id}: ${err.message}`); }
         }
         process.exit(0);
@@ -59,14 +58,17 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 async function spawnWithRetry() {
     let attempt = 0;
     for (;;) {
-        // A shard that came up despite the failed call (or on an earlier try)
-        // means the bot is running. Spawning again would start a duplicate.
-        if (manager.shards.size > 0) return;
         try {
             const shards = await manager.spawn();
             console.log(`[SHARD] Spawned ${shards.size} shard(s)`);
             return;
         } catch (err) {
+            // Once a shard exists its supervisor keeps it going. Spawning again
+            // here would start a duplicate.
+            if (manager.shards.size > 0) {
+                console.error(`[SHARD] First start did not finish (${describeSpawnError(err)}).`);
+                return;
+            }
             attempt += 1;
             const waitMs = backoffFor(err, attempt);
             console.error(`[SHARD] Spawn attempt ${attempt} failed (${describeSpawnError(err)}), retrying in ${Math.round(waitMs / 60000)} min.`);

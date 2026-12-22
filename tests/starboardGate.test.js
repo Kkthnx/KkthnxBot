@@ -71,6 +71,26 @@ describe('syncStarboard gating', () => {
         expect(right.fetch).toHaveBeenCalled();
     });
 
+    test('matches a server emoji by its id', async () => {
+        getGuildConfig.mockResolvedValue({ starboardChannelId: 'stars', starboardEmoji: '<:kkui:123456789012345678>' });
+        const right = partialReaction({ emoji: 'renamed' });
+        right.emoji.id = '123456789012345678';
+        await syncStarboard(right);
+        expect(right.fetch).toHaveBeenCalled();
+
+        const wrong = partialReaction({ emoji: 'kkui' });
+        wrong.emoji.id = '999999999999999999';
+        await syncStarboard(wrong);
+        expect(wrong.fetch).not.toHaveBeenCalled();
+    });
+
+    test('ignores the invisible variation selector some keyboards add', async () => {
+        getGuildConfig.mockResolvedValue({ starboardChannelId: 'stars', starboardEmoji: '⭐\uFE0F' });
+        const reaction = partialReaction();
+        await syncStarboard(reaction);
+        expect(reaction.fetch).toHaveBeenCalled();
+    });
+
     test('never re-stars a reaction on a message already in the starboard', async () => {
         getGuildConfig.mockResolvedValue({ starboardChannelId: 'stars' });
         const reaction = partialReaction({ channelId: 'stars' });

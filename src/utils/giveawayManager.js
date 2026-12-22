@@ -15,6 +15,14 @@ const config = require('../../config.json');
 
 const ENTER_ID = 'giveaway:enter';
 
+// How long after ending a missed announcement is still worth sending.
+const ANNOUNCE_RETRY_MS = 24 * 60 * 60 * 1000;
+// Unknown Channel, Missing Access, Missing Permissions: sending again will not help.
+const UNSENDABLE_CODES = new Set([10003, 50001, 50013]);
+// Winners who were pinged but whose record of it failed to save, so the retry
+// only saves the record.
+const announcedIds = new Set();
+
 /**
  * Pick up to `count` unique random winners from a pool of user IDs.
  * Pure + deterministic-friendly (inject rng for tests).
@@ -108,10 +116,13 @@ function buildGiveawayButton(disabled = false, entries = 0) {
 // ── Enter/leave button ────────────────────────────────────────────────────────
 async function handleGiveawayEntry(interaction) {
     const userId = interaction.user.id;
+    // The draw runs a little after the deadline. Without this check, someone
+    // entering in between was told good luck and then left out of it.
+    const now = new Date();
 
     // Atomic join: only if live and not already entered.
     const joined = await Giveaway.findOneAndUpdate(
-        { messageId: interaction.message.id, ended: false, entries: { $ne: userId } },
+        { messageId: interaction.message.id, ended: false, endsAt: { $gt: now }, entries: { $ne: userId } },
         { $addToSet: { entries: userId } },
         { returnDocument: 'after' },
     );
@@ -123,7 +134,7 @@ async function handleGiveawayEntry(interaction) {
 
     // Not joined: either it ended, or they're already in (so this toggles them out).
     const left = await Giveaway.findOneAndUpdate(
-        { messageId: interaction.message.id, ended: false, entries: userId },
+        { messageId: interaction.message.id, ended: false, endsAt: { $gt: now }, entries: userId },
         { $pull: { entries: userId } },
         { returnDocument: 'after' },
     );
@@ -138,28 +149,71 @@ async function handleGiveawayEntry(interaction) {
 
 // ── Ending + rerolling ────────────────────────────────────────────────────────
 async function endGiveaway(client, g) {
-    g.ended = true;
     // People who left the server since entering can't be drawn.
-    g.winners = await drawPresentWinners(client.guilds.cache.get(g.guildId), g.entries, g.winnerCount);
-    await g.save();
+    const winners = await drawPresentWinners(client.guilds.cache.get(g.guildId), g.entries, g.winnerCount);
+    // announcedAt is written as null on purpose, see findUnannounced.
+    const ended = await Giveaway.findOneAndUpdate(
+        { _id: g._id, ended: false },
+        { $set: { ended: true, winners, announcedAt: null } },
+        { returnDocument: 'after' },
+    );
+    if (!ended) return;
+    logger.info(`[GIVEAWAY] Ended "${ended.prize}", ${winners.length} winner(s) from ${ended.entries.length} entries.`);
+    await announceWinners(client, ended);
+}
 
-    const channel = client.channels.cache.get(g.channelId);
-    if (!channel) return;
+/**
+ * Pings the winners and records that it happened. The draw is saved first, so
+ * when the bot stops or Discord fails in between, the next tick announces the
+ * same winners instead of nobody hearing about it.
+ */
+async function announceWinners(client, g) {
+    const id = String(g._id);
+    if (!announcedIds.has(id)) {
+        // During an outage the channel list is empty. Wait for it to come back.
+        if (client.guilds.cache.get(g.guildId)?.available === false) return;
+        const channel = client.channels.cache.get(g.channelId);
+        if (channel && !await sendAnnouncement(channel, g)) return;
+        announcedIds.add(id);
+    }
+    await Giveaway.updateOne({ _id: g._id }, { $set: { announcedAt: new Date() } });
+    announcedIds.delete(id);
+}
 
+/** @returns {Promise<boolean>} false when it is worth sending again later */
+async function sendAnnouncement(channel, g) {
     channel.messages.fetch(g.messageId)
         .then(msg => msg.edit({ embeds: [buildGiveawayEmbed(g)], components: [buildGiveawayButton(true)] }))
         .catch(() => {});
 
     const link = `https://discord.com/channels/${g.guildId}/${g.channelId}/${g.messageId}`;
-    if (g.winners.length) {
-        channel.send({
-            content: `🎉 Congratulations ${g.winners.map(id => `<@${id}>`).join(', ')}, you won **${g.prize}**! [giveaway](${link})`,
-            allowedMentions: { users: g.winners },
-        }).catch(() => {});
-    } else {
-        channel.send(`The giveaway for **${g.prize}** ended with no valid entries.`).catch(() => {});
+    try {
+        await channel.send(g.winners.length
+            ? {
+                content: `🎉 Congratulations ${g.winners.map(id => `<@${id}>`).join(', ')}, you won **${g.prize}**! [giveaway](${link})`,
+                allowedMentions: { users: g.winners },
+                // Discord drops a repeat, for a send that failed only on the way back.
+                nonce: g.messageId, enforceNonce: true,
+            }
+            : { content: `The giveaway for **${g.prize}** ended with no valid entries.`, allowedMentions: { parse: [] } });
+        return true;
+    } catch (err) {
+        const giveUp = UNSENDABLE_CODES.has(err.code);
+        logger.warn(`[GIVEAWAY] Could not announce "${g.prize}" in ${g.channelId}, ${giveUp ? 'giving up' : 'trying again'}: ${err.message}`);
+        return giveUp;
     }
-    logger.info(`[GIVEAWAY] Ended "${g.prize}", ${g.winners.length} winner(s) from ${g.entries.length} entries.`);
+}
+
+/**
+ * Ended giveaways whose winners still have to be pinged. $type null matches only
+ * a null that was written, while a plain null would also match every giveaway
+ * from before the field existed and ping those winners again.
+ */
+function findUnannounced(guildIds) {
+    return Giveaway.find({
+        guildId: { $in: guildIds }, ended: true, announcedAt: { $type: 'null' },
+        updatedAt: { $gte: new Date(Date.now() - ANNOUNCE_RETRY_MS) },
+    });
 }
 
 async function processEndedGiveaways(client) {
@@ -168,11 +222,15 @@ async function processEndedGiveaways(client) {
     if (!guildIds.length) return;
 
     let due;
+    let unannounced;
     try {
+        // Read before drawing, so one that fails now waits for the next tick.
+        unannounced = await findUnannounced(guildIds);
         due = await Giveaway.find({ guildId: { $in: guildIds }, ended: false, endsAt: { $lte: new Date() } });
     } catch (err) {
         return logger.error('[GIVEAWAY] Failed to query due giveaways:', err);
     }
+    for (const g of unannounced) await announceWinners(client, g).catch(err => logger.error('[GIVEAWAY] Announce failed:', err));
     for (const g of due) await endGiveaway(client, g).catch(err => logger.error('[GIVEAWAY] End failed:', err));
 }
 

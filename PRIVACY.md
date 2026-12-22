@@ -1,6 +1,6 @@
 # KkthnxBot Privacy Policy
 
-_Last updated: 2026-11-19_
+_Last updated: 2026-12-22_
 
 KkthnxBot ("the bot") is the support and moderation bot for the KkthnxUI Discord server. This policy explains what data the bot stores and how it is handled, in line with the [Discord Developer Terms of Service](https://support-dev.discord.com/hc/en-us/articles/8562894815383-Discord-Developer-Terms-of-Service).
 
@@ -13,9 +13,11 @@ Everything below is stored per server. The bot keeps no data that spans servers,
 | Discord user ID and server ID | Ties everything below to you in a given server. | Yes, along with the rows below that are removed |
 | Reminders you set (**the text you wrote**, channel, due time) | Delivers `/remind`. Deleted once delivered. | Yes |
 | Giveaway entries | Records that you entered, so the draw is fair. | Yes |
+| Giveaway wins, and giveaways you hosted | The server's record of who won what, and who ran it. | **No**, see below |
 | Support tickets (number, type, the summary and version you typed, open and close times) | Support history for staff. The conversation itself is saved as a transcript message in a staff channel. | **No**, see below |
-| Bug reports (**the text you wrote**, versions, what you were doing in game, Wowhead links you pasted, Lua error, screenshot link, GitHub issue link) | Published to the bug-reports forum and, after staff approve, to a public GitHub issue. | **No**, see below |
-| Suggestions you post (**the text you wrote**, vote tallies) | Published to the suggestion channel like a message. | **No**, see below |
+| Bug reports (**the text you wrote**, versions, what you were doing and what you expected, your client language and whether other addons were on, Wowhead links you pasted, Lua error and the module it points at, screenshot link, GitHub issue link) | Published to the bug-reports forum and, after staff approve, to a public GitHub issue. | **No**, see below |
+| Suggestions you post (**the text you wrote**) | Published to the suggestion channel like a message. | **No**, see below |
+| Your votes on suggestions (your user ID, up or down) | Counts each member once. | Yes |
 | Moderation records (type, reason, moderator, duration) | The server's record of moderation actions. | **No**, see below |
 | Tags you author (**the text you wrote**) | Saved answers for the whole server, used by `/faq` and `/install`. | No, managed by the server |
 | Support questions the bot could not answer (**the question text**, the channel, and which FAQ answer you marked "Not it") | Shows staff what the FAQ is missing so they can add answers. Only questions asked in the bot's support channels. | Yes, and they expire on their own after 30 days |
@@ -58,6 +60,8 @@ When staff approve a bug report, the bot creates a public issue on the KkthnxUI 
 **Moderation records** are the server's own record of what its moderators did. If a member could erase their own history on request, the record would be worthless.
 
 **Suggestions and bug reports** are content you published for the community, in the same way a message is. Deleting a post is a staff decision, so ask staff and they can remove it.
+
+**Giveaway wins and giveaways you hosted** are the record that a draw was run and who won it. Erasing takes your entries away but leaves the winner list.
 
 **Ticket records** are support history the staff rely on to help with repeat problems.
 

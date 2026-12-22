@@ -8,7 +8,9 @@
 const { EmbedBuilder, ChannelType, PermissionFlagsBits } = require('discord.js');
 const Starboard = require('../database/StarboardSchema');
 const { getGuildConfig } = require('./guildConfigCache');
+const { parseEmojiInput } = require('./reactionRoleManager');
 const { COLORS, footerFor } = require('./brand');
+const { isGone } = require('./discordErrors');
 const logger = require('./logger');
 
 // Resolve a possibly-partial structure, swallowing fetch errors.
@@ -17,6 +19,28 @@ async function resolvePartial(obj) {
         try { await obj.fetch(); } catch { return null; }
     }
     return obj;
+}
+
+// Some keyboards add an invisible variation selector to an emoji, and Discord
+// leaves it out of the reaction.
+const plain = text => String(text).replace(/\uFE0F/g, '');
+
+/**
+ * Whether a reaction uses the configured star emoji. A server emoji is stored
+ * as <:name:id> and matched by id, since its name can change. A bare name still
+ * matches, because settings saved before the emoji was checked may hold one.
+ */
+function isStarEmoji(emoji, configured) {
+    const { key } = parseEmojiInput(configured);
+    return emoji.id === key || plain(emoji.name) === plain(key);
+}
+
+/** The starboard post, or null when it was deleted. Other errors are thrown. */
+function fetchPost(starChannel, id) {
+    return starChannel.messages.fetch(id).catch((err) => {
+        if (isGone(err)) return null;
+        throw err;
+    });
 }
 
 function buildEmbed(message) {
@@ -85,17 +109,21 @@ async function runSyncStarboard(reaction) {
 
     // The emoji is present on partial reactions too, so mismatches cost nothing.
     const emoji = cfg.starboardEmoji || '⭐';
-    if ((reaction.emoji.name || reaction.emoji.toString()) !== emoji) return;
+    if (!isStarEmoji(reaction.emoji, emoji)) return;
 
     // Never star a message already sitting in the starboard channel.
     if (reaction.message.channelId === channelId) return;
 
-    // Only now is a fetch worth paying for. A failed reaction fetch means the
-    // last one of that emoji was just removed (Discord 404s it). That is not
-    // fatal: count is then effectively 0, which still lets us tear down a post
-    // that has fallen below the threshold.
+    // Only now is a fetch worth paying for. When the last star was just removed
+    // it reads as 0, which tears the post down below. A failed fetch leaves the
+    // count unknown, and an unknown count must not take a post down.
     if (reaction.partial) {
-        try { await reaction.fetch(); } catch { /* gone, count treated as 0 below */ }
+        try {
+            await reaction.fetch();
+        } catch (err) {
+            logger.warn(`[STARBOARD] Could not read the stars on ${reaction.message.id}: ${err.message}`);
+            return;
+        }
     }
     const message = await resolvePartial(reaction.message);
     if (!message || !message.guild) return;
@@ -117,15 +145,17 @@ async function runSyncStarboard(reaction) {
         // it doesn't linger.
         if (count < threshold || exposed) {
             if (existing) {
-                const stale = await starChannel.messages.fetch(existing.starboardMessageId).catch(() => null);
-                if (stale) await stale.delete().catch(() => {});
+                // A failure here keeps the record, so the next reaction retries
+                // instead of leaving a post nothing points at.
+                const stale = await fetchPost(starChannel, existing.starboardMessageId);
+                if (stale) await stale.delete().catch((err) => { if (!isGone(err)) throw err; });
                 await Starboard.deleteOne({ originMessageId: message.id });
             }
             return;
         }
 
         if (existing) {
-            const starMsg = await starChannel.messages.fetch(existing.starboardMessageId).catch(() => null);
+            const starMsg = await fetchPost(starChannel, existing.starboardMessageId);
             if (starMsg) {
                 await starMsg.edit({ content: header });
             } else {
