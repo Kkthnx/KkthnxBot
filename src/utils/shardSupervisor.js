@@ -13,6 +13,10 @@
 
 const { backoffFor } = require('./spawnBackoff');
 
+// discord.js gives up on a start after 30 seconds. A shard reads over a thousand
+// files before it can log in, and a slow host disk needs longer than that.
+const READY_TIMEOUT_MS = 5 * 60 * 1000;
+
 /**
  * @param {import('discord.js').Shard} shard from a manager with respawn: false
  * @param {Pick<Console, 'log'|'warn'|'error'>} [log]
@@ -41,9 +45,9 @@ function superviseShard(shard, log = console) {
         setTimeout(() => {
             // Dying again lands back in this handler. A shard that is only slow
             // to get ready is still working on it, so it is left alone.
-            shard.spawn().catch(err => log.error(`[SHARD] Shard ${shard.id} is not ready: ${err.message}`));
+            shard.spawn(READY_TIMEOUT_MS).catch(err => log.error(`[SHARD] Shard ${shard.id} is not ready: ${err.message}`));
         }, waitMs);
     });
 }
 
-module.exports = { superviseShard };
+module.exports = { superviseShard, READY_TIMEOUT_MS };

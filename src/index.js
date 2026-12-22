@@ -5,6 +5,10 @@
  * prohibited. See the LICENSE file for full terms.
  */
 
+// Printed before anything is loaded. On a slow host loading takes a while, and
+// without this line the bot looks frozen.
+console.log('[BOT] Loading files');
+
 require('dotenv').config({ quiet: true });
 const { Client, Collection } = require('discord.js');
 const mongoose = require('mongoose');
@@ -154,6 +158,8 @@ function loadCommandFiles(dir) {
 }
 
 loadCommandFiles(commandsPath);
+
+logger.info(`Loaded ${client.commands.size} commands, ${Math.round(process.uptime())}s after starting. Logging in to Discord.`);
 
 // 5. Log in to Discord
 client.login(process.env.TOKEN)

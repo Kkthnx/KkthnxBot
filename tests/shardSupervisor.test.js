@@ -63,3 +63,10 @@ test('a failed respawn and a shard error are logged, never thrown', async () => 
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining('took too long'));
     expect(() => shard.emit('error', new Error('boom'))).not.toThrow();
 });
+
+test('a restarted shard gets longer than the 30 second default to load', async () => {
+    const shard = makeShard();
+    shard.emit('death', { exitCode: 1 });
+    await jest.runOnlyPendingTimersAsync();
+    expect(shard.spawn.mock.calls[0][0]).toBeGreaterThanOrEqual(5 * 60 * 1000);
+});

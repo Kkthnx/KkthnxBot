@@ -9,7 +9,7 @@ require('dotenv').config({ quiet: true });
 const { ShardingManager } = require('discord.js');
 const path = require('path');
 const { backoffFor, describeSpawnError } = require('./src/utils/spawnBackoff');
-const { superviseShard } = require('./src/utils/shardSupervisor');
+const { superviseShard, READY_TIMEOUT_MS } = require('./src/utils/shardSupervisor');
 
 // Fail here with a clear message. A shard that exits on a missing variable
 // would just be respawned into the same failure.
@@ -59,14 +59,14 @@ async function spawnWithRetry() {
     let attempt = 0;
     for (;;) {
         try {
-            const shards = await manager.spawn();
+            const shards = await manager.spawn({ timeout: READY_TIMEOUT_MS });
             console.log(`[SHARD] Spawned ${shards.size} shard(s)`);
             return;
         } catch (err) {
             // Once a shard exists its supervisor keeps it going. Spawning again
             // here would start a duplicate.
             if (manager.shards.size > 0) {
-                console.error(`[SHARD] First start did not finish (${describeSpawnError(err)}).`);
+                console.error(`[SHARD] First start did not finish (${describeSpawnError(err)}). Leave the server running, a slow shard keeps starting and a dead one is restarted.`);
                 return;
             }
             attempt += 1;
