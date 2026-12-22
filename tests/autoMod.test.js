@@ -99,6 +99,30 @@ describe('evaluateContentFilter', () => {
     });
 });
 
+describe('forwarded messages', () => {
+    // A forward has no content of its own, the text sits in messageSnapshots.
+    const forward = snapshot => makeMessage({ content: '', messageSnapshots: new Map([['f1', snapshot]]) });
+
+    test('the word filter reads the forwarded text, files and embeds', () => {
+        expect(evaluateContentFilter(forward({ content: 'you are a retard' }), {})).toBe('Racism/Slurs');
+        expect(evaluateContentFilter(forward({ content: '', attachments: new Map([['a', { name: 'retard.png' }]]) }), {})).toBe('Racism/Slurs');
+        expect(evaluateContentFilter(forward({ content: '', embeds: [{ title: 'vote trump' }] }), {})).toBe('American Politics');
+        expect(evaluateContentFilter(forward({ content: 'raid at eight' }), {})).toBeNull();
+    });
+
+    test.each(['https://discord.gg/abc', 'https://disc0rdnitro.com/x'])('a forwarded %s is removed', async link => {
+        const msg = forward({ content: link });
+        expect(await runAntiSpam(msg, {})).toBe(true);
+        expect(msg.delete).toHaveBeenCalled();
+    });
+
+    test('the same text forwarded over and over is duplicate spam', async () => {
+        const results = [];
+        for (let i = 0; i < 3; i += 1) results.push(await runAntiSpam(forward({ content: 'sell your gold to me today' }), {}));
+        expect(results).toEqual([false, false, true]);
+    });
+});
+
 describe('enforceContentFilter', () => {
     test('deletes, notifies and records a warn', async () => {
         const msg = makeMessage({ content: 'trump' });
@@ -248,6 +272,20 @@ describe('runAntiSpam', () => {
         expect(messageWeight(heavy, 5)).toBe(2);
         expect(messageWeight(emoji, 5)).toBe(2);
         expect(messageWeight(heavy, 1)).toBe(1);
+    });
+
+    test('a few quick messages with one emoji, sticker or screenshot each are normal chat', async () => {
+        const kinds = [
+            { content: 'gg <:kek:123456789012345678>' },
+            { stickers: new Map([['s', {}]]) },
+            { attachments: new Map([['a', {}]]) },
+        ];
+        for (const kind of kinds) {
+            clearAntiSpam();
+            for (let i = 0; i < 3; i += 1) {
+                expect(await runAntiSpam(makeMessage({ ...kind, content: `${kind.content ?? 'note'} ${i}` }), {})).toBe(false);
+            }
+        }
     });
 
     test('normal chat passes untouched', async () => {

@@ -8,12 +8,25 @@
 // Expanded Filter Definitions using word boundaries to prevent false positives (e.g., 'spice' triggering 'spic')
 const politicalRegex = /\b(trump|biden|obama|hillary|kamala|pelosi|mcconnell|democrat|republican|libtard|conservatard|maga|antifa|qanon|alt-right|proud boys|leftist|right-wing|fascist|marxist)\b/i;
 
-const racistRegex = /\b(nigger|nigga|n1gga|n1gger|nibba|faggot|fag|tranny|shemale|dyke|chink|gook|zipperhead|spic|wetback|beaner|kike|kyke|towelhead|camel jockey|sand nigger|porch monkey|jigaboo|coon|retard)\b/i;
+// Slurs with their plural and "-ed" forms, since \bword\b let every plural
+// through. The boundaries are spelled out because \b counts "_" as a letter, so
+// _word_ (italics in Discord) hid it, and counts "é" as a gap, so French
+// "retardé" was flagged. Maine coons and a chink in the armor are ordinary talk
+// on a gaming server.
+const SLURS = [
+    'nigg(?:er|a)s?', 'n1gg(?:er|a)s?', 'niggaz', 'nibbas?', 'faggots?', 'fags?', 'trann(?:y|ys|ies)', 'shemales?', 'dykes?',
+    'chinks?(?!\\s+in\\s+(?:\\S+\\s+){1,3}armou?r)', 'gooks?', 'zipperheads?', 'spics?', 'wetbacks?', 'beaners?', 'kikes?', 'kykes?',
+    'towelheads?', 'camel jockeys?', 'sand niggers?', 'porch monkeys?', 'jigaboos?', '(?<!maine[ -])coons?', 'retard(?:s|ed)?',
+];
+const racistRegex = new RegExp(`(?<![\\p{L}\\p{N}])(?:${SLURS.join('|')})(?![\\p{L}\\p{N}])`, 'iu');
 
 const analRegex = /\banal\b/i;
 
-// Regex matching Chinese Hanzi, Japanese Kanji/Kana, and Korean Hangul
-const cjkRegex = /[\u2E80-\u2FD5\u3190-\u319f\u3400-\u4DBF\u4E00-\u9FCC\uF900-\uFAAD\u3041-\u3096\u30A0-\u30FF\uAC00-\uD7AF\u1100-\u11FF]/;
+// Regex matching Chinese Hanzi, Japanese Kanji/Kana, and Korean Hangul. The
+// lookahead skips the kana that kaomoji are drawn with: Discord's own /shrug
+// and /unflip use them, and a new member was warned for shrugging. Real
+// Japanese text always carries other characters too.
+const cjkRegex = /(?![ツッシノヽヾヮ・ー])[\u2E80-\u2FD5\u3190-\u319f\u3400-\u4DBF\u4E00-\u9FCC\uF900-\uFAAD\u3041-\u3096\u30A0-\u30FF\uAC00-\uD7AF\u1100-\u11FF]/;
 
 const clapbacks = [
     "Nice try, {user}, but we don't do that here. Go back to Twitter! 🤡",
@@ -29,17 +42,18 @@ const clapbacks = [
 function checkMessage(content) {
     // Slurs with a zero-width space slipped between letters, or Cyrillic
     // lookalikes swapped in, sail past word-boundary matching on the raw text.
-    // NFKC folds the lookalikes back to ASCII and the strip pass removes the
+    // Normalizing folds the lookalikes back to ASCII and removes the accents and
     // invisible joiners, so test both forms: raw first (preserves existing
     // behavior), then normalized to close the trivial bypass.
     const normalized = normalizeForFilter(content);
     return checkRaw(content) || (normalized !== content ? checkRaw(normalized) : null);
 }
 
-// NFKC compatibility decomposition (fullwidth and lookalike letters fold to
-// their ASCII forms), then strip zero-width and other format characters that
-// carry no visible text. \p{Cf} needs the u flag.
-// NFKC does not fold cross-script lookalikes (a Cyrillic "е" is a different
+// NFKD compatibility decomposition (fullwidth and lookalike letters fold to
+// their ASCII forms, accents split off their letter), then strip the accents,
+// zero-width and other format characters. \p{M} and \p{Cf} need the u flag.
+// Hangul and kana split too, but into characters the CJK check still matches.
+// NFKD does not fold cross-script lookalikes (a Cyrillic "е" is a different
 // letter, not a compatibility variant), so the targeted map below covers the
 // most abused Cyrillic/Greek twins by hand. This is a subset, not the full
 // Unicode confusables table: enough to close the easy bypass.
@@ -69,7 +83,8 @@ const CONFUSABLE_RE = new RegExp(`[${[...CONFUSABLES.keys()].join('')}]`, 'g');
 
 function normalizeForFilter(content) {
     return String(content || '')
-        .normalize('NFKC')
+        .normalize('NFKD')
+        .replace(/\p{M}/gu, '')
         .replace(CONFUSABLE_RE, ch => CONFUSABLES.get(ch))
         .replace(/[\u200b-\u200d\uFEFF]/g, '')
         .replace(/\p{Cf}/gu, '');

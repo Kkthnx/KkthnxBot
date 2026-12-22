@@ -19,8 +19,10 @@ const INVITE_REGEX = /(?:https?:\/\/)?(?:www\.)?(?:discord(?:app)?\.com\/invite|
 // scams. These are the links that actually compromise accounts in gaming
 // servers. Curated by hand and intentionally short: it needs a human to
 // review additions, since an aggressive pattern here deletes legit chat. The
-// steamcommunity branch excludes the real steamcommunity.com domain.
-const SCAM_DOMAIN_REGEX = /(?:https?:\/\/)?(?:www\.)?(?:disc0rd\w*|disord\w*|discord[-.]?nitro|nitro[-.]?discord|steamcommunity(?!\.com\b)\w*|steam[-.]?gift|free[-.]?nitro)\.[a-z]{2,}/i;
+// steamcommunity branch excludes the real steamcommunity.com domain but not a
+// longer one that starts with it (steamcommunity.com-trade.ru), and the
+// disord branch excludes "disorder", which matched "sleep disorder.So I".
+const SCAM_DOMAIN_REGEX = /(?:https?:\/\/)?(?:www\.)?(?:disc0rd\w*|disord(?!er)\w*|discord[-.]?nitro|nitro[-.]?discord|steamcommunity(?!\.com[-.]*(?:[^\w.-]|$))[\w-]*|steam[-.]?gift|free[-.]?nitro)\.[a-z]{2,}/i;
 
 /**
  * Records a message and reports whether the user has exceeded `maxMessages`

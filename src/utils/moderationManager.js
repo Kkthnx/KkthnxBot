@@ -264,6 +264,11 @@ async function checkStrikeEscalation({ guild, member, targetUser, moderator }) {
         if (action === 'timeout') {
             const durationMs = clampTimeout((cfg.strikeTimeoutMinutes ?? 60) * 60 * 1000);
             if (!member?.moderatable) return `\nStrike threshold hit (${recentWarns} warns in ${windowDays}d) but I can't time them out.`;
+            // A new timeout replaces the running one, so a warn on top of a
+            // 7 day timeout used to cut it down to the escalation's one hour.
+            if (member.communicationDisabledUntilTimestamp > Date.now() + durationMs) {
+                return `\nStrike threshold hit (${recentWarns} warns in ${windowDays}d), they are already timed out for longer so that one stands.`;
+            }
             await withTargetNotice({ targetUser, guildName: guild.name, type: 'timeout', reason, durationMs },
                 () => member.timeout(durationMs, auditReason(autoMod.tag || `${BRAND.bot} auto-mod`, reason)));
             await recordInfraction({ guild, targetUser, moderator: autoMod, type: 'timeout', reason, durationMs });

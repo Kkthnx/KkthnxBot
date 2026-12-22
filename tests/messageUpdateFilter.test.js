@@ -58,10 +58,18 @@ describe('messageUpdate word filter', () => {
 
     test('an edit to an uncached message is still filtered but not audit-logged', async () => {
         evaluateContentFilter.mockReturnValue('Racism/Slurs');
-        const { newMessage } = edit();
+        const { newMessage } = edit({ editedTimestamp: 1700000000000 });
         await messageUpdate.execute({ partial: true, content: null }, newMessage);
         expect(enforceContentFilter).toHaveBeenCalledWith(newMessage, 'Racism/Slurs', {});
         expect(postAudit).not.toHaveBeenCalled();
+    });
+
+    test('pinning an old uncached message that was never edited does not moderate it', async () => {
+        evaluateContentFilter.mockReturnValue('Racism/Slurs');
+        const { newMessage } = edit({ editedTimestamp: null, pinned: true });
+        await messageUpdate.execute({ partial: true, content: null }, newMessage);
+        expect(enforceContentFilter).not.toHaveBeenCalled();
+        expect(checkEditedLinks).not.toHaveBeenCalled();
     });
 
     test('a clean edit still gets the link checks', async () => {

@@ -15,6 +15,8 @@ How KkthnxBot moderates, what it records, and the settings that control it. Ever
 | `/infractions view` | Moderate Members | Shows a member's history. |
 | `/infractions clear` | Manage Server | Deletes a member's history. The clear itself is written to the mod-log. |
 | `/purge` | Manage Messages | Bulk delete. The deleted messages are attached to the mod-log as a text file first. |
+| `/lock` | Manage Channels | Stops members posting in a channel and its threads. Also clears the Send Messages allow of roles without Manage Messages, such as a member or verify role. Staff roles need their own Send Messages allow in the channel to keep talking. Not for single threads. |
+| `/unlock` | Manage Channels | Puts back exactly the permissions the channel had before `/lock`. |
 | `/raidmode on, off, release, status` | Manage Server | Holds new joins. See below. |
 | `/appeal` | Everyone | Files an appeal into the mod-log. Rate limited to one per two minutes per member. |
 
@@ -42,15 +44,15 @@ A temp-ban stores an unban time in the `TempBan` collection. A scheduler checks 
 
 ## Auto-mod
 
-Runs on every message. Members with Manage Messages are exempt from anti-spam but not from the word filter.
+Runs on every message, including the text inside forwarded ones. Members with Manage Messages are exempt from anti-spam but not from the word filter.
 
 | Check | Action |
 | --- | --- |
-| Word filter (slurs, politics, a spam word, CJK from young accounts) | Delete, short notice, `warn` infraction. Also runs on message edits. |
+| Word filter (slurs, politics, a spam word, CJK from young accounts) | Delete, short notice, `warn` infraction. Also runs on message edits. Kaomoji such as `/shrug` do not count as CJK. |
 | Discord invite links | Delete, notice, `warn`. |
 | Known phishing domains | Delete, notice, `warn`. |
 | Too many mentions | Delete and timeout. |
-| Message flooding | Delete and timeout. Attachments, stickers and custom emoji add weight. |
+| Message flooding | Delete and timeout. Several attachments or stickers in one message, or five custom emoji, add weight. |
 | Same message repeated | Delete every copy, in every channel, and timeout. |
 
 A timeout infraction and the "timed out for spamming" notice are only written when Discord accepted the timeout.
@@ -72,7 +74,7 @@ Flood, mention and duplicate thresholds live in `config.json` under `moderation.
 
 ## Strike escalation
 
-When a member collects `strikeWarnThreshold` warns inside `strikeWindowDays`, `strikeAction` fires: `timeout`, `kick` or `ban`. Each further warn past the threshold fires it again. Threshold 0 turns it off.
+When a member collects `strikeWarnThreshold` warns inside `strikeWindowDays`, `strikeAction` fires: `timeout`, `kick` or `ban`. Each further warn past the threshold fires it again. Threshold 0 turns it off. A `timeout` never shortens one that is already running for longer.
 
 | Key | Default |
 | --- | --- |
@@ -96,6 +98,6 @@ The button refuses to work during raid mode, when the role was deleted, and when
 ## Known limits
 
 - Raid mode and the held list are per process and are lost on restart.
-- The word filter matches whole words from a hand-written list. It will also catch legitimate uses of those words, for example a card game's "trump".
+- The word filter matches whole words from a hand-written list. It will also catch legitimate uses of those words, for example a card game's "trump". "Maine coon" and "chink in the armor" are let through.
 - The phishing list is short and curated by hand.
 - Interactions have 15 minutes to finish after being acknowledged, which `/massban` stays well inside at 25 IDs.

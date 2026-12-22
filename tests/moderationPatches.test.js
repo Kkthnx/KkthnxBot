@@ -87,6 +87,9 @@ describe('containsScamDomain', () => {
         'free nitro at disc0rdnitro.com claim now',
         'https://discord-nitro.gift/abc',
         'steamcommunitygift.com/trade',
+        'https://disord.gift/abc',
+        'disordapp.com/nitro',
+        'disordnitro.gift',
     ])('flags %s', (text) => {
         expect(containsScamDomain(text)).toBe(true);
     });
@@ -94,6 +97,10 @@ describe('containsScamDomain', () => {
     test('ignores normal text', () => {
         expect(containsScamDomain('check out the new nitro features')).toBe(false);
         expect(containsScamDomain('')).toBe(false);
+    });
+
+    test.each(['I have a sleep disorder.So I play at night', 'the bags are in disorder.what now', 'https://disorders.org/help'])('"disorder" is a word, not a fake Discord: %s', text => {
+        expect(containsScamDomain(text)).toBe(false);
     });
 });
 
@@ -221,4 +228,12 @@ describe('processDueUnbans retry logic', () => {
         expect(unban).not.toHaveBeenCalled();
         expect(TempBan.deleteOne).not.toHaveBeenCalled();
     });
+});
+
+describe('fake Steam domains that start with the real one', () => {
+    const { containsScamDomain } = require('../src/utils/antiSpam');
+    test.each(['https://steamcommunity.com-trade.ru/x', 'steamcommunity.com.trade.ru', 'steamcommunlty.steamcommunity-offer.com'])(
+        '%s is caught', url => expect(containsScamDomain(url)).toBe(true));
+    test.each(['https://steamcommunity.com/id/me', 'see steamcommunity.com.', '(steamcommunity.com)', 'steamcommunity.com'])(
+        '%s is fine', url => expect(containsScamDomain(url)).toBe(false));
 });
