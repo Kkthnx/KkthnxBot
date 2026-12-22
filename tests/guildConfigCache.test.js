@@ -74,6 +74,21 @@ describe('caching', () => {
     });
 });
 
+test('a read that was under way when settings changed does not bring the old ones back', async () => {
+    let finishOldRead;
+    GuildConfig.findOne.mockReturnValueOnce({ lean: () => new Promise((resolve) => { finishOldRead = resolve; }) });
+    const oldRead = getGuildConfig('g');
+
+    GuildConfig.result = { guildId: 'g', xpEnabled: false };
+    invalidateGuildConfig('g');
+    const newRead = getGuildConfig('g');
+    finishOldRead({ guildId: 'g', xpEnabled: true });
+    await oldRead;
+
+    expect(await newRead).toMatchObject({ xpEnabled: false });
+    expect(await getGuildConfig('g')).toMatchObject({ xpEnabled: false });
+});
+
 describe('resilience', () => {
     test('serves the last known config when the database fails', async () => {
         const start = Date.now();

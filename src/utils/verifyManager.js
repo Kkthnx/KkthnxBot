@@ -8,6 +8,7 @@
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
 const { getGuildConfig } = require('./guildConfigCache');
 const { isRaidMode } = require('./raidMode');
+const { isSelfAssignable } = require('./roleSafety');
 const { BRAND, brandedEmbed, COLORS, footerFor } = require('./brand');
 const logger = require('./logger');
 
@@ -55,7 +56,8 @@ async function handleVerifyButton(interaction) {
         roleExists: Boolean(role),
         hasRole: Boolean(role) && member.roles.cache.has(role.id),
         raidMode: isRaidMode(guild.id),
-        botCanAssign: Boolean(role) && !role.managed && me.permissions.has('ManageRoles') && me.roles.highest.comparePositionTo(role) > 0,
+        // Checked on every click: the role can gain staff permissions after setup.
+        botCanAssign: isSelfAssignable(role, guild) && me.permissions.has('ManageRoles'),
     });
 
     if (!verdict.ok) {

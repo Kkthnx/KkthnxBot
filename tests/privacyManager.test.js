@@ -40,7 +40,7 @@ for (const [file, name] of Object.entries(MODELS)) {
     jest.doMock(`../src/database/${file}`, () => fakeModel(name));
 }
 
-const { exportUserData, deleteUserData } = require('../src/utils/privacyManager');
+const { exportUserData, deleteUserData, handleForgetConfirm } = require('../src/utils/privacyManager');
 
 const GUILD = 'g1';
 const USER = 'u1';
@@ -94,6 +94,30 @@ describe('deleteUserData', () => {
         expect(touched('Reminder', 'deleteMany')).toHaveLength(1);
     });
 
+    test('takes their votes off suggestions', () => {
+        const [votes] = touched('Suggestion', 'updateMany');
+        expect(votes.filter.$or).toEqual([{ upvotes: USER }, { downvotes: USER }]);
+        expect(votes.update).toEqual({ $pull: { upvotes: USER, downvotes: USER } });
+        expect(result.votesRemoved).toBe(1);
+    });
+
+    test('keeps giveaway wins, hosted giveaways and tags, and counts them', () => {
+        expect(touched('Giveaway', 'countDocuments').map(c => c.filter)).toEqual(expect.arrayContaining([
+            { guildId: GUILD, winners: USER }, { guildId: GUILD, hostId: USER },
+        ]));
+        expect(result).toMatchObject({ winsKept: 3, giveawaysHostedKept: 3, tagsKept: 3 });
+    });
+
+    test('the confirmation names everything that was kept', async () => {
+        const editReply = jest.fn();
+        await handleForgetConfirm({ guild: { id: GUILD }, user: { id: USER }, deferUpdate: jest.fn(), editReply });
+        const text = editReply.mock.calls[0][0].embeds[0].data.description;
+        for (const word of ['winner', 'hosted', 'tag', 'vote', 'moderation', 'suggestion', 'bug report', 'ticket']) {
+            expect(text).toContain(word);
+        }
+        expect(text).not.toContain('Nothing was kept');
+    });
+
     test('withdraws them from open giveaway entries', () => {
         const [giveaway] = touched('Giveaway', 'updateMany');
         expect(giveaway.update.$pull).toEqual({ entries: USER });
@@ -128,5 +152,53 @@ describe('deleteUserData', () => {
         for (const call of calls) {
             expect(call.filter.guildId).toBe(GUILD);
         }
+    });
+});
+
+describe('export contents', () => {
+    const returns = (name, docs) => {
+        const model = require(`../src/database/${name}Schema`);
+        model.find.mockReturnValueOnce({ lean: async () => docs });
+    };
+
+    test('a bug report comes back with every field the player filled in or the bot derived', async () => {
+        // Checked against the real schema, so a field added there later fails
+        // here until it is exported or listed as internal on purpose.
+        const { schema } = jest.requireActual('../src/database/BugReportSchema');
+        const internal = ['_id', '__v', 'guildId', 'reporterId', 'draftChannelId', 'draftMessageId', 'reviewedById'];
+        const fields = Object.keys(schema.paths);
+        const doc = Object.fromEntries(fields.map(f => [f, `value of ${f}`]));
+        returns('BugReport', [doc]);
+        const [report] = (await exportUserData(GUILD, USER)).bugReports;
+        for (const field of fields.filter(f => !internal.includes(f) && f !== 'createdAt')) {
+            expect(report).toHaveProperty(field, doc[field]);
+        }
+        expect(report.at).toBe(doc.createdAt);
+        for (const field of internal) expect(report).not.toHaveProperty(field);
+    });
+
+    test('giveaways entered, won after an erase, and hosted', async () => {
+        returns('Giveaway', [
+            { prize: 'Entered', entries: [USER], winners: [], hostId: 'x' },
+            { prize: 'Won', entries: [], winners: [USER], hostId: 'x' },
+            { prize: 'Hosted', entries: ['z'], winners: ['z'], hostId: USER },
+        ]);
+        const out = await exportUserData(GUILD, USER);
+        expect(out.giveawayEntries.map(g => [g.prize, g.won])).toEqual([['Entered', false], ['Won', true]]);
+        expect(out.giveawaysHosted.map(g => g.prize)).toEqual(['Hosted']);
+        expect(JSON.stringify(out)).not.toContain('"z"');
+    });
+
+    test('suggestion votes and tag text', async () => {
+        returns('Suggestion', [
+            { authorId: USER, text: 'mine', upvotes: [], downvotes: [] },
+            { authorId: 'x', text: 'liked', upvotes: [USER], downvotes: [] },
+            { authorId: 'x', text: 'disliked', upvotes: [], downvotes: [USER] },
+        ]);
+        returns('Tag', [{ name: 'install', content: 'Unzip it', uses: 1 }]);
+        const out = await exportUserData(GUILD, USER);
+        expect(out.suggestions.map(s => s.text)).toEqual(['mine']);
+        expect(out.suggestionVotes.map(v => [v.text, v.vote])).toEqual([['liked', 'up'], ['disliked', 'down']]);
+        expect(out.tags[0]).toMatchObject({ name: 'install', content: 'Unzip it' });
     });
 });

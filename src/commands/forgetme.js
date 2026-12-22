@@ -15,7 +15,7 @@ module.exports = {
         .setDescription(`Export or delete the data ${BRAND.bot} stores about you`)
         .setContexts(InteractionContextType.Guild)
         .addSubcommand(sub => sub.setName('export').setDescription('Download a copy of your stored data'))
-        .addSubcommand(sub => sub.setName('delete').setDescription('Erase your reminders and giveaway entries')),
+        .addSubcommand(sub => sub.setName('delete').setDescription('Erase your reminders, giveaway entries, votes and logged questions')),
 
     async execute(interaction) {
         const sub = interaction.options.getSubcommand();
@@ -36,9 +36,9 @@ module.exports = {
         const embed = brandedEmbed({ color: COLORS.danger, footer: footerFor('Privacy') })
             .setTitle('⚠️ Erase your data?')
             .setDescription(
-                'This permanently deletes any **reminders** you have pending and withdraws you from any open giveaway.\n\n' +
+                'This permanently deletes your pending **reminders** and **questions** the bot logged, takes back your **suggestion votes**, and withdraws your **giveaway entries**.\n\n' +
                 'Some records are kept: **moderation records** as server records, **suggestions** and **bug reports** you posted, which are published like a message, ' +
-                'and **support ticket** records, which are support history. Staff can remove an individual post.\n\nThis cannot be undone.'
+                '**support ticket** records, which are support history, **giveaway wins** and giveaways you hosted, as the record of who won, and **tags** you wrote. Staff can remove an individual post.\n\nThis cannot be undone.'
             );
         const row = new ActionRowBuilder().addComponents(
             new ButtonBuilder().setCustomId(CONFIRM_ID).setLabel('Yes, erase my data').setEmoji('🗑️').setStyle(ButtonStyle.Danger),

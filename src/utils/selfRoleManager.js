@@ -79,6 +79,32 @@ async function handleOpenPicker(interaction) {
 }
 
 /**
+ * Changes a member's roles and returns the ids that failed. Several changes go
+ * out as one call, since one call per role is slow and quickly rate limited. If
+ * that is refused, each role is tried alone so one bad role can't block the rest.
+ */
+async function applyRoles(member, everyoneId, toAdd, toRemove) {
+    if (toAdd.length + toRemove.length > 1) {
+        const kept = [...member.roles.cache.keys()].filter(id => id !== everyoneId && !toRemove.includes(id));
+        try {
+            await member.roles.set([...kept, ...toAdd]);
+            return [];
+        } catch (err) {
+            logger.warn(`Self-role update failed, trying one role at a time: ${err.message}`);
+        }
+    }
+
+    const failed = [];
+    for (const id of toAdd) {
+        await member.roles.add(id).catch(err => { failed.push(id); logger.warn(`Self-role add failed (${id}): ${err.message}`); });
+    }
+    for (const id of toRemove) {
+        await member.roles.remove(id).catch(err => { failed.push(id); logger.warn(`Self-role remove failed (${id}): ${err.message}`); });
+    }
+    return failed;
+}
+
+/**
  * Handles a member's self-role select submission: adds newly selected managed
  * roles and removes managed roles they deselected. Replies ephemerally.
  */
@@ -97,13 +123,10 @@ async function handleSelfRoleSelect(interaction) {
     const toAdd = selected.filter(id => !member.roles.cache.has(id));
     const toRemove = managed.filter(id => !selected.includes(id) && member.roles.cache.has(id));
 
-    const failed = [];
-    for (const id of toAdd) {
-        await member.roles.add(id).catch(err => { failed.push(id); logger.warn(`Self-role add failed (${id}): ${err.message}`); });
-    }
-    for (const id of toRemove) {
-        await member.roles.remove(id).catch(err => { failed.push(id); logger.warn(`Self-role remove failed (${id}): ${err.message}`); });
-    }
+    // Up to 25 roles can change, which takes longer than the 3 seconds Discord
+    // allows before the first reply.
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const failed = await applyRoles(member, interaction.guild.id, toAdd, toRemove);
 
     const summary = [];
     if (toAdd.length) summary.push(`**Added:** ${toAdd.filter(id => !failed.includes(id)).map(id => `<@&${id}>`).join(', ') || 'none'}`);
@@ -114,7 +137,7 @@ async function handleSelfRoleSelect(interaction) {
     const embed = brandedEmbed({ color: COLORS.primary, footer: footerFor('Roles') })
         .setDescription(summary.join('\n'));
 
-    return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    return interaction.editReply({ embeds: [embed] });
 }
 
 module.exports = { SELECT_ID, OPEN_ID, buildSelfRolesRow, buildPanelButton, handleOpenPicker, handleSelfRoleSelect, parseEmoji };

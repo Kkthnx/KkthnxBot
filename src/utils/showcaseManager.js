@@ -19,6 +19,7 @@ const { brandedEmbed, COLORS, footerFor, BRAND } = require('./brand');
 const { welcomeText, channelRef } = require('./welcomeCopy');
 const { buildPanelButton } = require('./selfRoleManager');
 const { startPolling } = require('./scheduler');
+const { isGone } = require('./discordErrors');
 const logger = require('./logger');
 
 const DEFAULT_HOURS = 6;
@@ -26,7 +27,6 @@ const DEFAULT_HOURS = 6;
 // broken image before the next edit refreshes it.
 const MAX_HOURS = 24;
 const CANDIDATES = 50;
-const MAX_TRIES = 5;
 const SNIPPET_MAX = 200;
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
 
@@ -62,6 +62,12 @@ function firstImage(message) {
     return null;
 }
 
+/** For catch(): a deleted message reads as null, any other error goes on. */
+function ifGone(err) {
+    if (isGone(err)) return null;
+    throw err;
+}
+
 function snippet(text) {
     const one = String(text || '').replace(/\s+/g, ' ').trim();
     return one.length > SNIPPET_MAX ? `${one.slice(0, SNIPPET_MAX - 1)}…` : one;
@@ -84,15 +90,20 @@ function buildWelcomePost(guild, feature) {
     return { embeds: [welcome, show], components: [buildPanelButton()], allowedMentions: { parse: [] } };
 }
 
-/** The next starred post that still exists and still has an image. */
+/**
+ * The next starred post that still exists and still has an image. Walks every
+ * candidate, since stopping after a few let a run of text posts hide all the
+ * screenshots behind it. Throws when Discord can't be read, so an outage is not
+ * mistaken for having nothing to show.
+ */
 async function pickFeature(guild, sourceChannelId, currentOriginId) {
     const entries = await Starboard.find({ guildId: guild.id, originChannelId: sourceChannelId })
         .sort({ createdAt: -1 }).limit(CANDIDATES).lean();
     const source = guild.channels.cache.get(sourceChannelId);
     if (!source || !entries.length) return null;
 
-    for (const entry of orderCandidates(entries, currentOriginId).slice(0, MAX_TRIES)) {
-        const message = await source.messages.fetch(entry.originMessageId).catch(() => null);
+    for (const entry of orderCandidates(entries, currentOriginId)) {
+        const message = await source.messages.fetch(entry.originMessageId).catch(ifGone);
         const imageUrl = message && firstImage(message);
         if (!imageUrl) continue;
         return {
@@ -110,7 +121,14 @@ async function pickFeature(guild, sourceChannelId, currentOriginId) {
 /** Posts the welcome post in a channel and makes it the one that rotates. */
 async function postWelcome(channel) {
     const { sourceChannelId } = showcaseSettings();
-    const feature = sourceChannelId ? await pickFeature(channel.guild, sourceChannelId, null) : null;
+    // The welcome post matters more than its first picture, which the next
+    // rotation fills in.
+    const feature = sourceChannelId
+        ? await pickFeature(channel.guild, sourceChannelId, null).catch((err) => {
+            logger.warn(`[SHOWCASE] Could not read the starred posts: ${err.message}`);
+            return null;
+        })
+        : null;
     const message = await channel.send(buildWelcomePost(channel.guild, feature));
     await BotState.findOneAndUpdate(
         { guildId: channel.guild.id },
@@ -126,22 +144,30 @@ async function rotateShowcase(client) {
     if (!sourceChannelId) return;
 
     for (const guild of client.guilds.cache.values()) {
-        const state = await BotState.findOne({ guildId: guild.id }).lean();
-        if (!state?.showcaseMessageId) continue;
-
-        const channel = guild.channels.cache.get(state.showcaseChannelId);
-        const message = channel && await channel.messages.fetch(state.showcaseMessageId).catch(() => null);
-        if (!message) {
-            logger.warn(`[SHOWCASE] Welcome post in ${guild.id} is gone, run /showcase post again.`);
-            await BotState.updateOne({ guildId: guild.id }, { showcaseChannelId: null, showcaseMessageId: null, showcaseOriginId: null });
-            continue;
-        }
-
-        const feature = await pickFeature(guild, sourceChannelId, state.showcaseOriginId);
-        await message.edit(buildWelcomePost(guild, feature));
-        await BotState.updateOne({ guildId: guild.id }, { showcaseOriginId: feature?.originId || null });
-        if (feature) logger.info(`[SHOWCASE] Featuring ${feature.originId} in ${guild.id}.`);
+        // During an outage the channel list is empty, which looks like the
+        // welcome channel was deleted.
+        if (guild.available === false) continue;
+        await rotateGuild(guild, sourceChannelId)
+            .catch(err => logger.warn(`[SHOWCASE] Rotation in ${guild.id} failed, trying again next time: ${err.message}`));
     }
+}
+
+async function rotateGuild(guild, sourceChannelId) {
+    const state = await BotState.findOne({ guildId: guild.id }).lean();
+    if (!state?.showcaseMessageId) return;
+
+    const channel = guild.channels.cache.get(state.showcaseChannelId);
+    const message = channel && await channel.messages.fetch(state.showcaseMessageId).catch(ifGone);
+    if (!message) {
+        logger.warn(`[SHOWCASE] Welcome post in ${guild.id} is gone, run /showcase post again.`);
+        await BotState.updateOne({ guildId: guild.id }, { showcaseChannelId: null, showcaseMessageId: null, showcaseOriginId: null });
+        return;
+    }
+
+    const feature = await pickFeature(guild, sourceChannelId, state.showcaseOriginId);
+    await message.edit(buildWelcomePost(guild, feature));
+    await BotState.updateOne({ guildId: guild.id }, { showcaseOriginId: feature?.originId || null });
+    if (feature) logger.info(`[SHOWCASE] Featuring ${feature.originId} in ${guild.id}.`);
 }
 
 function startShowcaseRotation(client) {

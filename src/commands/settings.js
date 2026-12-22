@@ -9,6 +9,8 @@ const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags } = require('disc
 const { getOrCreateGuildConfig, invalidateGuildConfig } = require('../utils/guildConfigCache');
 const { isSnowflake } = require('../utils/snowflake');
 const { BRAND } = require('../utils/brand');
+const { isValidEmoji } = require('../utils/emojiInput');
+const envChannels = require('../utils/channels');
 
 // Ranges for the numeric settings, so a typo can't store a value the code
 // that reads it was never meant to handle.
@@ -25,6 +27,15 @@ const NUMERIC_BOUNDS = {
 const STRIKE_ACTIONS = ['timeout', 'kick', 'ban'];
 
 const CHANNEL_KEYS = ['announcementsChannelId', 'modLogChannelId', 'starboardChannelId', 'suggestionChannelId'];
+
+// What happens once each of those is cleared. The mod-log and announcements fall
+// back to a channel from .env when one is set there.
+const CLEARED = {
+    announcementsChannelId: { off: 'There is no announcements channel now.', fallback: envChannels.announcements },
+    modLogChannelId: { off: 'The mod-log is off.', fallback: envChannels.modLog },
+    starboardChannelId: { off: 'The starboard is off. Posts already there stay.' },
+    suggestionChannelId: { off: 'Suggestions now post in the channel where `/suggest` is used.' },
+};
 
 // Accepts "<#123...>" or a bare ID and returns the ID, or null.
 function parseChannelId(value) {
@@ -67,7 +78,16 @@ module.exports = {
                 .addStringOption(option =>
                     option.setName('value')
                         .setDescription('The new value for the setting')
-                        .setRequired(true))),
+                        .setRequired(true)))
+        .addSubcommand(subcommand =>
+            subcommand
+                .setName('clear')
+                .setDescription('Unset an optional channel, which turns its feature off')
+                .addStringOption(option =>
+                    option.setName('key')
+                        .setDescription('The channel setting to clear')
+                        .setRequired(true)
+                        .addChoices(...CHANNEL_KEYS.map(k => ({ name: k, value: k }))))),
 
     async execute(interaction) {
         const subcommand = interaction.options.getSubcommand();
@@ -96,6 +116,18 @@ module.exports = {
                 `autoModStrikes: ${config.autoModStrikes} (auto-mod warns count toward strikes)`,
             ];
             return interaction.reply({ content: fields.join('\n'), flags: MessageFlags.Ephemeral });
+        }
+
+        if (subcommand === 'clear') {
+            const key = interaction.options.getString('key');
+            const { off, fallback } = CLEARED[key];
+            config[key] = null;
+            await config.save();
+            invalidateGuildConfig(guildId);
+            return interaction.reply({
+                content: `Cleared \`${key}\`. ${fallback ? `The bot's own configuration still names <#${fallback}>, so that is used now.` : off}`,
+                flags: MessageFlags.Ephemeral,
+            });
         }
 
         if (subcommand === 'set') {
@@ -147,6 +179,13 @@ module.exports = {
                     return interaction.reply({ content: `That value must be one of: ${STRIKE_ACTIONS.join(', ')}.`, flags: MessageFlags.Ephemeral });
                 }
                 config[key] = value.toLowerCase();
+            } else if (key === 'starboardEmoji') {
+                // Anything else could never match a reaction, so the starboard
+                // would go quiet with nothing to show why.
+                if (!isValidEmoji(value)) {
+                    return interaction.reply({ content: 'That is not an emoji. Use a standard emoji or a server emoji like `<:name:123456789012345678>`.', flags: MessageFlags.Ephemeral });
+                }
+                config[key] = value.trim();
             } else {
                 config[key] = value;
             }

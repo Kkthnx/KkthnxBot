@@ -8,6 +8,7 @@
 const { SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags, InteractionContextType } = require('discord.js');
 const { getOrCreateGuildConfig, invalidateGuildConfig } = require('../utils/guildConfigCache');
 const { buildGatePanel } = require('../utils/verifyManager');
+const { selfAssignBlock } = require('../utils/roleSafety');
 const { LIMITS, clamp } = require('../utils/embedText');
 
 module.exports = {
@@ -36,12 +37,11 @@ module.exports = {
 
         if (sub === 'setup') {
             const role = interaction.options.getRole('role');
-            const me = guild.members.me;
-            if (role.managed || role.id === guild.id) {
-                return interaction.reply({ content: 'Pick a normal role, not @everyone or a bot role.', flags: MessageFlags.Ephemeral });
-            }
-            if (me.roles.highest.comparePositionTo(role) <= 0) {
-                return interaction.reply({ content: 'That role is above mine, so I could not hand it out. Move my role higher first.', flags: MessageFlags.Ephemeral });
+            // Everyone who presses the button gets this role, so it has to be as
+            // harmless as a self-assign role, and below the person picking it.
+            const blocked = selfAssignBlock(role, guild, interaction.member);
+            if (blocked) {
+                return interaction.reply({ content: blocked, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
             }
             cfg.verifyRoleId = role.id;
             await cfg.save();

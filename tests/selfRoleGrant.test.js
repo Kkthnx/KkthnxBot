@@ -22,10 +22,48 @@ const selfRoles = [{ roleId: 'game', label: 'Game' }, { roleId: 'admin', label: 
 test('only the safe role is given, even when both are picked', async () => {
     getGuildConfig.mockResolvedValue({ selfRoles });
     const member = { roles: { cache: new Map(), add: jest.fn(async () => {}), remove: jest.fn(async () => {}) } };
-    const interaction = { guild, member, values: ['game', 'admin'], reply: jest.fn(async () => {}) };
+    const interaction = { guild, member, values: ['game', 'admin'], deferReply: jest.fn(async () => {}), editReply: jest.fn(async () => {}) };
     await handleSelfRoleSelect(interaction);
     expect(member.roles.add).toHaveBeenCalledTimes(1);
     expect(member.roles.add).toHaveBeenCalledWith('game');
+});
+
+describe('several changes at once', () => {
+    const many = ['a', 'b', 'c'];
+    const all = new Map(many.map(id => [id, role(id)]));
+    const bigGuild = { ...guild, roles: { cache: all } };
+
+    function pick({ set }) {
+        getGuildConfig.mockResolvedValue({ selfRoles: many.map(id => ({ roleId: id, label: id })) });
+        const roleManager = {
+            // c is dropped, "other" is not on the menu, and g is @everyone.
+            cache: new Map([['c', {}], ['other', {}], ['g', {}]]),
+            set, add: jest.fn(async () => {}), remove: jest.fn(async () => {}),
+        };
+        return {
+            guild: bigGuild, member: { roles: roleManager }, values: ['a', 'b'],
+            deferReply: jest.fn(async () => {}), editReply: jest.fn(async () => {}),
+        };
+    }
+
+    test('acknowledges first, then makes one call that keeps unrelated roles', async () => {
+        const set = jest.fn(async () => {});
+        const i = pick({ set });
+        await handleSelfRoleSelect(i);
+        expect(i.deferReply.mock.invocationCallOrder[0]).toBeLessThan(set.mock.invocationCallOrder[0]);
+        expect([...set.mock.calls[0][0]].sort()).toEqual(['a', 'b', 'other']);
+        expect(i.member.roles.add).not.toHaveBeenCalled();
+    });
+
+    test('falls back to one role at a time, so one bad role does not block the rest', async () => {
+        const i = pick({ set: jest.fn(async () => { throw new Error('Missing Permissions'); }) });
+        i.member.roles.add.mockImplementation(async (id) => { if (id === 'a') throw new Error('no'); });
+        await handleSelfRoleSelect(i);
+        expect(i.member.roles.remove).toHaveBeenCalledWith('c');
+        const text = i.editReply.mock.calls[0][0].embeds[0].data.description;
+        expect(text).toContain('**Added:** <@&b>');
+        expect(text).toContain('update 1 role');
+    });
 });
 
 test('the picker hides a role with staff permissions', () => {

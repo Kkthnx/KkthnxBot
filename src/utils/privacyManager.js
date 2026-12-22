@@ -16,6 +16,20 @@ const Unanswered = require('../database/UnansweredSchema');
 const { brandedEmbed, COLORS, footerFor } = require('./brand');
 const logger = require('./logger');
 
+// Bug report fields that are bookkeeping or name staff, not the member's data.
+// Every other field is exported, so one added later is never forgotten.
+const INTERNAL_BUG_FIELDS = new Set(['_id', '__v', 'guildId', 'reporterId', 'draftChannelId', 'draftMessageId', 'reviewedById', 'createdAt']);
+
+function exportBugReport(report) {
+    const fields = Object.entries(report).filter(([name]) => !INTERNAL_BUG_FIELDS.has(name));
+    return { ...Object.fromEntries(fields), at: report.createdAt };
+}
+
+const includes = (list, userId) => (list || []).includes(userId);
+
+/** Suggestions the member voted on, either way. */
+const votedOn = (guildId, userId) => ({ guildId, $or: [{ upvotes: userId }, { downvotes: userId }] });
+
 /**
  * Gathers everything the bot stores about a user in one guild, for a
  * self-service data export.
@@ -28,10 +42,16 @@ async function exportUserData(guildId, userId) {
     const [infractions, reminders, giveaways, suggestions, tags, tickets, bugs, questions] = await Promise.all([
         Infraction.find({ guildId, userId }).lean(),
         Reminder.find({ guildId, userId }, { message: 1, remindAt: 1 }).lean(),
-        Giveaway.find({ guildId, entries: userId }, { prize: 1, endsAt: 1, winners: 1 }).lean(),
-        Suggestion.find({ guildId, authorId: userId }, { text: 1, status: 1, createdAt: 1 }).lean(),
-        Tag.find({ guildId, authorId: userId }, { name: 1, uses: 1, createdAt: 1 }).lean(),
-        Ticket.find({ guildId, openerId: userId }, { number: 1, type: 1, status: 1, summary: 1, version: 1, createdAt: 1 }).lean(),
+        Giveaway.find(
+            { guildId, $or: [{ entries: userId }, { winners: userId }, { hostId: userId }] },
+            { prize: 1, endsAt: 1, entries: 1, winners: 1, hostId: 1 },
+        ).lean(),
+        Suggestion.find(
+            { guildId, $or: [{ authorId: userId }, { upvotes: userId }, { downvotes: userId }] },
+            { authorId: 1, text: 1, status: 1, upvotes: 1, downvotes: 1, createdAt: 1 },
+        ).lean(),
+        Tag.find({ guildId, authorId: userId }, { name: 1, content: 1, uses: 1, createdAt: 1 }).lean(),
+        Ticket.find({ guildId, openerId: userId }, { number: 1, type: 1, status: 1, summary: 1, version: 1, closeReason: 1, createdAt: 1, closedAt: 1 }).lean(),
         BugReport.find({ guildId, reporterId: userId }).lean(),
         Unanswered.find({ guildId, userId }, { text: 1, missedTag: 1, createdAt: 1 }).lean(),
     ]);
@@ -40,16 +60,20 @@ async function exportUserData(guildId, userId) {
         exportedAt: new Date().toISOString(),
         guildId,
         userId,
-        infractions: infractions.map(i => ({ type: i.type, reason: i.reason, at: i.createdAt })),
+        infractions: infractions.map(i => ({ type: i.type, reason: i.reason, durationMs: i.durationMs, at: i.createdAt })),
         reminders: reminders.map(r => ({ message: r.message, remindAt: r.remindAt })),
-        giveawayEntries: giveaways.map(g => ({ prize: g.prize, endsAt: g.endsAt, won: (g.winners || []).includes(userId) })),
-        suggestions: suggestions.map(s => ({ text: s.text, status: s.status, at: s.createdAt })),
-        tags: tags.map(t => ({ name: t.name, uses: t.uses, at: t.createdAt })),
-        tickets: tickets.map(t => ({ number: t.number, type: t.type, status: t.status, summary: t.summary, version: t.version, at: t.createdAt })),
-        bugReports: bugs.map(b => ({
-            number: b.number, status: b.status, flavor: b.flavor, gameVersion: b.gameVersion, addonVersion: b.addonVersion,
-            summary: b.summary, steps: b.steps, luaError: b.luaError, issueUrl: b.issueUrl, at: b.createdAt,
-        })),
+        giveawayEntries: giveaways
+            // A win stays on record after an erase takes the entry away.
+            .filter(g => includes(g.entries, userId) || includes(g.winners, userId))
+            .map(g => ({ prize: g.prize, endsAt: g.endsAt, won: includes(g.winners, userId) })),
+        giveawaysHosted: giveaways.filter(g => g.hostId === userId).map(g => ({ prize: g.prize, endsAt: g.endsAt })),
+        suggestions: suggestions.filter(s => s.authorId === userId).map(s => ({ text: s.text, status: s.status, at: s.createdAt })),
+        suggestionVotes: suggestions
+            .filter(s => includes(s.upvotes, userId) || includes(s.downvotes, userId))
+            .map(s => ({ text: s.text, vote: includes(s.upvotes, userId) ? 'up' : 'down' })),
+        tags: tags.map(t => ({ name: t.name, content: t.content, uses: t.uses, at: t.createdAt })),
+        tickets: tickets.map(t => ({ number: t.number, type: t.type, status: t.status, summary: t.summary, version: t.version, closeReason: t.closeReason, at: t.createdAt, closedAt: t.closedAt })),
+        bugReports: bugs.map(exportBugReport),
         unansweredQuestions: questions.map(q => ({ text: q.text, missedTag: q.missedTag, at: q.createdAt })),
     };
 }
@@ -63,9 +87,11 @@ async function exportUserData(guildId, userId) {
  *   - Suggestions and bug reports, which are content they published to the
  *     server, the same way a message is. Staff can remove an individual post.
  *   - Ticket records. The transcripts are support history the staff rely on.
+ *   - Giveaway wins and giveaways they hosted, the record of who won what.
+ *   - Tags they wrote, which are saved answers that belong to the server.
  */
 async function deleteUserData(guildId, userId) {
-    const [reminderRes, giveawayRes, infractionCount, suggestionCount, ticketCount, bugCount, questionRes] = await Promise.all([
+    const [reminderRes, giveawayRes, infractionCount, suggestionCount, ticketCount, bugCount, questionRes, voteRes, winCount, hostedCount, tagCount] = await Promise.all([
         Reminder.deleteMany({ guildId, userId }),
         Giveaway.updateMany({ guildId, entries: userId }, { $pull: { entries: userId } }),
         Infraction.countDocuments({ guildId, userId }),
@@ -73,11 +99,15 @@ async function deleteUserData(guildId, userId) {
         Ticket.countDocuments({ guildId, openerId: userId }),
         BugReport.countDocuments({ guildId, reporterId: userId }),
         Unanswered.deleteMany({ guildId, userId }),
+        Suggestion.updateMany(votedOn(guildId, userId), { $pull: { upvotes: userId, downvotes: userId } }),
+        Giveaway.countDocuments({ guildId, winners: userId }),
+        Giveaway.countDocuments({ guildId, hostId: userId }),
+        Tag.countDocuments({ guildId, authorId: userId }),
     ]);
 
     logger.info(
         `[PRIVACY] Erased data for ${userId} in ${guildId} (kept ${infractionCount} moderation record(s), ` +
-        `${suggestionCount} suggestion(s), ${ticketCount} ticket(s), ${bugCount} bug report(s)).`,
+        `${suggestionCount} suggestion(s), ${ticketCount} ticket(s), ${bugCount} bug report(s), ${winCount} giveaway win(s), ${hostedCount} hosted giveaway(s), ${tagCount} tag(s)).`,
     );
 
     return {
@@ -88,6 +118,10 @@ async function deleteUserData(guildId, userId) {
         suggestionsKept: suggestionCount,
         ticketsKept: ticketCount,
         bugReportsKept: bugCount,
+        votesRemoved: voteRes.modifiedCount,
+        winsKept: winCount,
+        giveawaysHostedKept: hostedCount,
+        tagsKept: tagCount,
     };
 }
 
@@ -102,11 +136,16 @@ async function handleForgetConfirm(interaction) {
     const lines = [`Reminders: **${result.remindersDeleted}** deleted`];
     if (result.questionsDeleted) lines.push(`Logged questions: **${result.questionsDeleted}** deleted`);
     if (result.giveawaysUpdated) lines.push(`Withdrawn from **${result.giveawaysUpdated}** giveaway(s)`);
+    if (result.votesRemoved) lines.push(`Your vote was taken off **${result.votesRemoved}** suggestion(s)`);
     if (result.infractionsKept) lines.push(`**${result.infractionsKept}** moderation record(s) were kept as server records`);
     if (result.suggestionsKept) lines.push(`**${result.suggestionsKept}** suggestion(s) you posted were left up, ask staff to remove one`);
     if (result.bugReportsKept) lines.push(`**${result.bugReportsKept}** bug report(s) you filed were left up, ask staff to remove one`);
     if (result.ticketsKept) lines.push(`**${result.ticketsKept}** support ticket record(s) were kept as support history`);
-    const keptAnything = result.infractionsKept || result.suggestionsKept || result.bugReportsKept || result.ticketsKept;
+    if (result.winsKept) lines.push(`You stay on the winner list of **${result.winsKept}** giveaway(s), as the record of who won`);
+    if (result.giveawaysHostedKept) lines.push(`**${result.giveawaysHostedKept}** giveaway(s) you hosted were kept`);
+    if (result.tagsKept) lines.push(`**${result.tagsKept}** tag(s) you wrote were kept as server answers`);
+    const keptAnything = result.infractionsKept || result.suggestionsKept || result.bugReportsKept || result.ticketsKept
+        || result.winsKept || result.giveawaysHostedKept || result.tagsKept;
     if (!keptAnything) lines.push('Nothing was kept.');
 
     const embed = brandedEmbed({ color: COLORS.success, footer: footerFor('Privacy') })

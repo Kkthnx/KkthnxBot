@@ -41,7 +41,9 @@ async function getGuildConfig(guildId) {
     // saved work per call adds up on a busy server.
     const fetch = GuildConfig.findOne({ guildId }).lean()
         .then((config) => {
-            configCache.set(key, { config, fetchedAt: Date.now() });
+            // Settings saved while this read was under way make its result
+            // outdated, and storing it would undo the change for the whole TTL.
+            if (inflight.get(key) === fetch) configCache.set(key, { config, fetchedAt: Date.now() });
             return config;
         })
         .catch((err) => {
@@ -55,7 +57,7 @@ async function getGuildConfig(guildId) {
             );
             return stale ? stale.config : null;
         })
-        .finally(() => inflight.delete(key));
+        .finally(() => { if (inflight.get(key) === fetch) inflight.delete(key); });
 
     inflight.set(key, fetch);
     return fetch;
@@ -63,6 +65,8 @@ async function getGuildConfig(guildId) {
 
 function invalidateGuildConfig(guildId) {
     configCache.delete(cacheKey(guildId));
+    // The next caller starts a fresh read rather than joining one from before.
+    inflight.delete(cacheKey(guildId));
 }
 
 /**

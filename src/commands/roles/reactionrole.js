@@ -73,9 +73,12 @@ module.exports = {
             return interaction.editReply(`Menu created. Add roles with \`/reactionrole add message_id:${posted.id}\`.`);
         }
 
+        // Everything below makes several Discord calls before it can answer, so
+        // acknowledge first here too.
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const messageId = interaction.options.getString('message_id').trim();
         const doc = await ReactionRole.findOne({ guildId: interaction.guild.id, messageId });
-        if (!doc) return interaction.reply({ content: 'No reaction-role menu with that message id.', flags: MessageFlags.Ephemeral });
+        if (!doc) return interaction.editReply({ content: 'No reaction-role menu with that message id.' });
 
         const channel = interaction.guild.channels.cache.get(doc.channelId);
         const menuMsg = channel && await channel.messages.fetch(doc.messageId).catch(() => null);
@@ -86,44 +89,44 @@ module.exports = {
             if (menuMsg) await menuMsg.delete().catch(() => {});
             await ReactionRole.deleteOne({ _id: doc._id });
             untrackMenu(doc.messageId);
-            return interaction.reply({ content: `Deleted the **${doc.title}** menu.`, flags: MessageFlags.Ephemeral });
+            return interaction.editReply({ content: `Deleted the **${doc.title}** menu.` });
         }
 
-        if (!menuMsg) return interaction.reply({ content: 'The menu message seems to be gone. Delete the record with `/reactionrole delete`, then make a new one.', flags: MessageFlags.Ephemeral });
+        if (!menuMsg) return interaction.editReply({ content: 'The menu message seems to be gone. Delete the record with `/reactionrole delete`, then make a new one.' });
 
         if (sub === 'add') {
-            if (doc.pairs.length >= MAX_PAIRS) return interaction.reply({ content: `A menu can hold at most ${MAX_PAIRS} roles.`, flags: MessageFlags.Ephemeral });
+            if (doc.pairs.length >= MAX_PAIRS) return interaction.editReply({ content: `A menu can hold at most ${MAX_PAIRS} roles.` });
 
             const role = interaction.options.getRole('role');
             const blocked = selfAssignBlock(role, interaction.guild, interaction.member);
-            if (blocked) return interaction.reply({ content: blocked, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+            if (blocked) return interaction.editReply({ content: blocked, allowedMentions: { parse: [] } });
 
             const { key, display, reactable } = parseEmojiInput(interaction.options.getString('emoji'));
-            if (doc.pairs.some(p => p.emoji === key)) return interaction.reply({ content: 'That emoji is already used on this menu.', flags: MessageFlags.Ephemeral });
-            if (doc.pairs.some(p => p.roleId === role.id)) return interaction.reply({ content: 'That role is already on this menu.', flags: MessageFlags.Ephemeral });
+            if (doc.pairs.some(p => p.emoji === key)) return interaction.editReply({ content: 'That emoji is already used on this menu.' });
+            if (doc.pairs.some(p => p.roleId === role.id)) return interaction.editReply({ content: 'That role is already on this menu.' });
 
             try {
                 await menuMsg.react(reactable);
             } catch {
-                return interaction.reply({ content: 'I could not react with that emoji. Use a standard emoji or one from this server.', flags: MessageFlags.Ephemeral });
+                return interaction.editReply({ content: 'I could not react with that emoji. Use a standard emoji or one from this server.' });
             }
 
             doc.pairs.push({ emoji: key, label: display, roleId: role.id });
             await doc.save();
             await menuMsg.edit({ embeds: [buildMenuEmbed(doc)] });
-            return interaction.reply({ content: `Added ${display} for <@&${role.id}>.`, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+            return interaction.editReply({ content: `Added ${display} for <@&${role.id}>.`, allowedMentions: { parse: [] } });
         }
 
         if (sub === 'remove') {
             const { key } = parseEmojiInput(interaction.options.getString('emoji'));
             const before = doc.pairs.length;
             doc.pairs = doc.pairs.filter(p => p.emoji !== key);
-            if (doc.pairs.length === before) return interaction.reply({ content: 'That emoji is not on this menu.', flags: MessageFlags.Ephemeral });
+            if (doc.pairs.length === before) return interaction.editReply({ content: 'That emoji is not on this menu.' });
 
             await doc.save();
             await menuMsg.edit({ embeds: [buildMenuEmbed(doc)] });
             await menuMsg.reactions.cache.find(r => (r.emoji.id || r.emoji.name) === key)?.remove().catch(() => {});
-            return interaction.reply({ content: 'Removed that pair.', flags: MessageFlags.Ephemeral });
+            return interaction.editReply({ content: 'Removed that pair.' });
         }
     },
 };

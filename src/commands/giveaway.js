@@ -88,7 +88,8 @@ module.exports = {
         }
         const g = await Giveaway.findOneAndUpdate(
             { _id: existing._id },
-            { $set: { winners } },
+            // The reply below pings these winners, so nothing is left to announce.
+            { $set: { winners, announcedAt: new Date() } },
             { returnDocument: 'after' },
         ).lean();
 

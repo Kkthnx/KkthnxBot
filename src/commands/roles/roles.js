@@ -34,6 +34,7 @@ const PRESETS = {
     ],
     pings: [
         { name: 'Release Pings', emoji: '📦', description: 'Pinged when a new KkthnxUI release ships' },
+        { name: 'Forever Pings', emoji: '🛎️', description: 'Pinged when a new KkthnxUI Forever release ships' },
         { name: 'Beta Pings', emoji: '🧪', description: 'Pinged when a beta build is ready to test' },
     ],
     classes: [
@@ -123,7 +124,7 @@ module.exports = {
             .addStringOption(o => o.setName('pack').setDescription('Which starter pack').setRequired(true)
                 .addChoices(
                     { name: 'version (Retail, Forever)', value: 'version' },
-                    { name: 'pings (Release Pings, Beta Pings)', value: 'pings' },
+                    { name: 'pings (Release, Forever, Beta)', value: 'pings' },
                     { name: 'classes (one per class)', value: 'classes' },
                 )))
         .addSubcommand(sub => sub
@@ -292,6 +293,12 @@ module.exports = {
             if (deleteRole) {
                 if (role.id === guildId) {
                     return interaction.reply({ content: 'I can\'t delete the @everyone role.', flags: MessageFlags.Ephemeral });
+                }
+                // The bot sits above most staff, so its own reach is not enough:
+                // Discord would not let this person delete a role above theirs.
+                const isOwner = interaction.guild.ownerId === interaction.member.id;
+                if (!isOwner && interaction.member.roles.highest.comparePositionTo(role) <= 0) {
+                    return interaction.reply({ content: `${wasListed ? 'Removed from the menu, but you' : 'You'} can only delete roles below your own highest role, and **${roleName}** is not.`, flags: MessageFlags.Ephemeral });
                 }
                 if (!role.deletable) {
                     return interaction.reply({ content: `Removed from the menu, but I can't delete **${roleName}**, it's above my role or managed by an integration.`, flags: MessageFlags.Ephemeral });

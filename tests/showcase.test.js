@@ -27,8 +27,11 @@ const imageMsg = (id, extra = {}) => ({
     embeds: [], ...extra,
 });
 
+const gone = () => Object.assign(new Error('Unknown Message'), { code: 10008 });
+const busy = () => Object.assign(new Error('Service Unavailable'), { status: 503 });
+
 function guildWith(messages, extraChannels = {}) {
-    const source = { id: SOURCE, messages: { fetch: jest.fn(async id => messages[id] || Promise.reject(new Error('Unknown Message'))) } };
+    const source = { id: SOURCE, messages: { fetch: jest.fn(async id => messages[id] || Promise.reject(gone())) } };
     return {
         id: 'g',
         channels: { cache: Object.assign(new Map([[SOURCE, source], ...Object.entries(extraChannels)]), { find: () => null }) },
@@ -92,6 +95,14 @@ describe('pickFeature', () => {
         expect(f).toMatchObject({ originId: '3', authorId: 'a3', imageUrl: 'https://cdn/3.png', text: 'My layout' });
     });
 
+    test('a long run of posts without an image does not hide the ones after it', async () => {
+        const ids = Array.from({ length: 12 }, (_, i) => String(i + 1));
+        findReturns(ids.map(entry));
+        const posts = Object.fromEntries(ids.map(id => [id, imageMsg(id, { attachments: new Map() })]));
+        posts[12] = imageMsg('12');
+        expect(await sc.pickFeature(guildWith(posts), SOURCE, null)).toMatchObject({ originId: '12' });
+    });
+
     test('returns null when nothing is starred', async () => {
         findReturns([]);
         expect(await sc.pickFeature(guildWith({}), SOURCE, null)).toBeNull();
@@ -113,9 +124,29 @@ describe('rotateShowcase', () => {
 
     test('a deleted welcome post clears the state instead of failing every tick', async () => {
         BotState.findOne.mockReturnValue({ lean: async () => ({ showcaseChannelId: 'w', showcaseMessageId: 'm' }) });
-        const guild = guildWith({}, { w: { messages: { fetch: jest.fn(async () => { throw new Error('Unknown Message'); }) } } });
+        const guild = guildWith({}, { w: { messages: { fetch: jest.fn(async () => { throw gone(); }) } } });
         await sc.rotateShowcase({ guilds: { cache: new Map([['g', guild]]) } });
         expect(BotState.updateOne).toHaveBeenCalledWith({ guildId: 'g' }, { showcaseChannelId: null, showcaseMessageId: null, showcaseOriginId: null });
+    });
+
+    test('an outage keeps the state, so the rotation resumes by itself', async () => {
+        BotState.findOne.mockReturnValue({ lean: async () => ({ showcaseChannelId: 'w', showcaseMessageId: 'm' }) });
+        const failing = guildWith({}, { w: { messages: { fetch: jest.fn(async () => { throw busy(); }) } } });
+        await sc.rotateShowcase({ guilds: { cache: new Map([['g', failing]]) } });
+        const down = { ...guildWith({}), available: false };
+        await sc.rotateShowcase({ guilds: { cache: new Map([['g', down]]) } });
+        expect(BotState.updateOne).not.toHaveBeenCalled();
+    });
+
+    test('an outage while reading the starred posts leaves the current feature up', async () => {
+        Starboard.find.mockReturnValue({ sort: () => ({ limit: () => ({ lean: async () => [entry('1')] }) }) });
+        const welcome = { edit: jest.fn(async () => {}) };
+        const guild = guildWith({}, { w: { messages: { fetch: jest.fn(async () => welcome) } } });
+        guild.channels.cache.get(SOURCE).messages.fetch = jest.fn(async () => { throw busy(); });
+        BotState.findOne.mockReturnValue({ lean: async () => ({ showcaseChannelId: 'w', showcaseMessageId: 'm', showcaseOriginId: '1' }) });
+        await sc.rotateShowcase({ guilds: { cache: new Map([['g', guild]]) } });
+        expect(welcome.edit).not.toHaveBeenCalled();
+        expect(BotState.updateOne).not.toHaveBeenCalled();
     });
 
     test('does nothing without a source channel', async () => {
