@@ -16,7 +16,7 @@ Everything below is stored per server. The bot keeps no data that spans servers,
 | Giveaway wins, and giveaways you hosted | The server's record of who won what, and who ran it. | **No**, see below |
 | Support tickets (number, type, the summary and version you typed, open and close times) | Support history for staff. The conversation itself is saved as a transcript message in a staff channel. | **No**, see below |
 | Bug reports (**the text you wrote**, versions, what you were doing and what you expected, your client language and whether other addons were on, Wowhead links you pasted, Lua error and the module it points at, screenshot link, GitHub issue link) | Published to the bug-reports forum and, after staff approve, to a public GitHub issue. | **No**, see below |
-| Suggestions you post (**the text you wrote**) | Published to the suggestion channel like a message. | **No**, see below |
+| Suggestions you post (**the text you wrote**, and the staff decision with its reason) | Published to the suggestion channel like a message. | **No**, see below |
 | Your votes on suggestions (your user ID, up or down) | Counts each member once. | Yes |
 | Moderation records (type, reason, moderator, duration) | The server's record of moderation actions. | **No**, see below |
 | Tags you author (**the text you wrote**) | Saved answers for the whole server, used by `/faq` and `/install`. | No, managed by the server |
@@ -40,7 +40,7 @@ When staff approve a bug report, the bot creates a public issue on the KkthnxUI 
 
 - We do not sell or share your data with third parties.
 - We do not store IP addresses or payment information.
-- We do not read or store your direct messages. The bot only sends DMs for moderation notices and the welcome message.
+- We do not read or store your direct messages. The bot only sends DMs for the welcome message, moderation notices, your ticket transcripts, the result of your suggestions, and reminders it could not post in the channel.
 
 ## Your controls
 

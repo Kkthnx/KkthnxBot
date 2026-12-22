@@ -25,7 +25,10 @@ const MODELS = {
 const calls = [];
 
 function fakeModel(name) {
-    const query = value => ({ lean: () => Promise.resolve(value) });
+    const query = (value) => {
+        const q = { lean: () => Promise.resolve(value), sort: () => q, limit: jest.fn(() => q) };
+        return q;
+    };
     return {
         find: jest.fn((filter, projection) => { calls.push({ name, op: 'find', filter, projection }); return query([]); }),
         findOne: jest.fn((filter, projection) => { calls.push({ name, op: 'findOne', filter, projection }); return query(null); }),
@@ -39,6 +42,9 @@ function fakeModel(name) {
 for (const [file, name] of Object.entries(MODELS)) {
     jest.doMock(`../src/database/${file}`, () => fakeModel(name));
 }
+
+const mockRefresh = jest.fn(async () => {});
+jest.doMock('../src/utils/suggestionManager', () => ({ refreshSuggestionPosts: mockRefresh }));
 
 const { exportUserData, deleteUserData, handleForgetConfirm } = require('../src/utils/privacyManager');
 
@@ -201,4 +207,21 @@ describe('export contents', () => {
         expect(out.suggestionVotes.map(v => [v.text, v.vote])).toEqual([['liked', 'up'], ['disliked', 'down']]);
         expect(out.tags[0]).toMatchObject({ name: 'install', content: 'Unzip it' });
     });
+});
+
+test('after an erase the open suggestions they voted on are redrawn, a bounded number of them', async () => {
+    const Suggestion = require('../src/database/SuggestionSchema');
+    const query = { sort: () => query, limit: jest.fn(() => query), lean: async () => [{ messageId: 'm1' }, { messageId: 'm2' }] };
+    Suggestion.find.mockReturnValueOnce(query);
+    const client = {};
+    const order = [];
+    mockRefresh.mockImplementationOnce(async () => { order.push('refresh'); });
+    await handleForgetConfirm({
+        client, guild: { id: GUILD }, user: { id: USER }, deferUpdate: jest.fn(), editReply: jest.fn(async () => { order.push('answer'); }),
+    });
+    expect(Suggestion.find.mock.lastCall[0]).toMatchObject({ guildId: GUILD, status: 'pending' });
+    expect(query.limit).toHaveBeenCalledWith(25);
+    expect(mockRefresh).toHaveBeenLastCalledWith(client, ['m1', 'm2']);
+    // The member is not kept waiting for the edits.
+    expect(order).toEqual(['answer', 'refresh']);
 });

@@ -8,7 +8,7 @@
 const { SELECT_ID, OPEN_ID, handleSelfRoleSelect, handleOpenPicker } = require('../utils/selfRoleManager');
 const { CONFIRM_ID: FORGET_CONFIRM_ID, handleForgetConfirm } = require('../utils/privacyManager');
 const { ENTER_ID: GIVEAWAY_ENTER_ID, handleGiveawayEntry } = require('../utils/giveawayManager');
-const { handleSuggestionButton } = require('../utils/suggestionManager');
+const { handleSuggestionButton, handleSuggestionModal, MODAL_PREFIX: SUGGEST_MODAL_PREFIX } = require('../utils/suggestionManager');
 const { APPEAL_MODAL_ID, handleAppealSubmit } = require('../utils/appealManager');
 const { VERIFY_ID, handleVerifyButton } = require('../utils/verifyManager');
 const { ID: TICKET_ID, handleTicketButton, handleModalSubmit: handleTicketModal } = require('../utils/ticketManager');
@@ -88,6 +88,8 @@ module.exports = {
                     await handleTicketModal(interaction);
                 } else if (interaction.customId.startsWith(BUG_ID.prefix)) {
                     await handleBugModal(interaction);
+                } else if (interaction.customId.startsWith(SUGGEST_MODAL_PREFIX)) {
+                    await handleSuggestionModal(interaction);
                 }
             } catch (error) {
                 logger.error('Modal submission error:', error);

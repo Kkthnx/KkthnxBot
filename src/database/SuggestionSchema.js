@@ -8,7 +8,7 @@
 const mongoose = require('mongoose');
 
 // A community suggestion posted to the suggestion board. Members up/down-vote
-// via buttons; managers approve or deny.
+// via buttons; managers approve or deny, which ends the vote.
 const suggestionSchema = new mongoose.Schema({
     guildId: { type: String, required: true },
     channelId: { type: String, required: true },
@@ -19,6 +19,10 @@ const suggestionSchema = new mongoose.Schema({
     upvotes: { type: [String], default: [] },
     downvotes: { type: [String], default: [] },
     status: { type: String, enum: ['pending', 'approved', 'denied'], default: 'pending' },
+    // Set together with the decision. The reason is shown on the post.
+    decisionReason: { type: String, default: '' },
+    decidedById: { type: String, default: null },
+    decidedAt: { type: Date, default: null },
 }, { timestamps: true });
 
 module.exports = mongoose.model('Suggestion', suggestionSchema);

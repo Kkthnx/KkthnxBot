@@ -13,8 +13,13 @@ const Tag = require('../database/TagSchema');
 const Ticket = require('../database/TicketSchema');
 const BugReport = require('../database/BugReportSchema');
 const Unanswered = require('../database/UnansweredSchema');
+const { refreshSuggestionPosts } = require('./suggestionManager');
 const { brandedEmbed, COLORS, footerFor } = require('./brand');
 const logger = require('./logger');
+
+// The most suggestion posts one erase redraws, newest first. The rest catch up
+// on their next vote.
+const MAX_REFRESHED_POSTS = 25;
 
 // Bug report fields that are bookkeeping or name staff, not the member's data.
 // Every other field is exported, so one added later is never forgotten.
@@ -48,7 +53,7 @@ async function exportUserData(guildId, userId) {
         ).lean(),
         Suggestion.find(
             { guildId, $or: [{ authorId: userId }, { upvotes: userId }, { downvotes: userId }] },
-            { authorId: 1, text: 1, status: 1, upvotes: 1, downvotes: 1, createdAt: 1 },
+            { authorId: 1, text: 1, status: 1, decisionReason: 1, upvotes: 1, downvotes: 1, createdAt: 1 },
         ).lean(),
         Tag.find({ guildId, authorId: userId }, { name: 1, content: 1, uses: 1, createdAt: 1 }).lean(),
         Ticket.find({ guildId, openerId: userId }, { number: 1, type: 1, status: 1, summary: 1, version: 1, closeReason: 1, createdAt: 1, closedAt: 1 }).lean(),
@@ -67,7 +72,7 @@ async function exportUserData(guildId, userId) {
             .filter(g => includes(g.entries, userId) || includes(g.winners, userId))
             .map(g => ({ prize: g.prize, endsAt: g.endsAt, won: includes(g.winners, userId) })),
         giveawaysHosted: giveaways.filter(g => g.hostId === userId).map(g => ({ prize: g.prize, endsAt: g.endsAt })),
-        suggestions: suggestions.filter(s => s.authorId === userId).map(s => ({ text: s.text, status: s.status, at: s.createdAt })),
+        suggestions: suggestions.filter(s => s.authorId === userId).map(s => ({ text: s.text, status: s.status, decisionReason: s.decisionReason, at: s.createdAt })),
         suggestionVotes: suggestions
             .filter(s => includes(s.upvotes, userId) || includes(s.downvotes, userId))
             .map(s => ({ text: s.text, vote: includes(s.upvotes, userId) ? 'up' : 'down' })),
@@ -91,6 +96,10 @@ async function exportUserData(guildId, userId) {
  *   - Tags they wrote, which are saved answers that belong to the server.
  */
 async function deleteUserData(guildId, userId) {
+    // Read before the votes go, since afterwards nothing links the two.
+    const votedOpen = await Suggestion.find({ ...votedOn(guildId, userId), status: 'pending' }, { messageId: 1 })
+        .sort({ createdAt: -1 }).limit(MAX_REFRESHED_POSTS).lean();
+
     const [reminderRes, giveawayRes, infractionCount, suggestionCount, ticketCount, bugCount, questionRes, voteRes, winCount, hostedCount, tagCount] = await Promise.all([
         Reminder.deleteMany({ guildId, userId }),
         Giveaway.updateMany({ guildId, entries: userId }, { $pull: { entries: userId } }),
@@ -119,6 +128,7 @@ async function deleteUserData(guildId, userId) {
         ticketsKept: ticketCount,
         bugReportsKept: bugCount,
         votesRemoved: voteRes.modifiedCount,
+        openSuggestionMessageIds: votedOpen.map(s => s.messageId),
         winsKept: winCount,
         giveawaysHostedKept: hostedCount,
         tagsKept: tagCount,
@@ -154,6 +164,9 @@ async function handleForgetConfirm(interaction) {
 
     // Disable the button on the original ephemeral message.
     await interaction.editReply({ embeds: [embed], components: [] });
+
+    // The posts still show the old counts until they are redrawn.
+    await refreshSuggestionPosts(interaction.client, result.openSuggestionMessageIds);
 }
 
 module.exports = { exportUserData, deleteUserData, handleForgetConfirm, CONFIRM_ID };

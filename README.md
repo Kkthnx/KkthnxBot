@@ -27,6 +27,7 @@ Built on Discord.js v14 and Node.js, stored in MongoDB, and run under a sharding
 **Community**
 - A welcome post (`/showcase post`) with the welcome copy, a role picker button and a featured setup that rotates through starred posts from show-your-ui every few hours.
 - A rules gate (`/verify`), self-assign roles for game version, class and pings, reaction roles, polls, giveaways, suggestions, a starboard and reminders.
+- `/giveaway end`, `cancel` and `list` manage running giveaways. Approving or denying a suggestion takes an optional reason, closes the vote, and tells the author by DM.
 
 **Privacy**
 - `/forgetme` exports or erases what is stored about a member, and all server data is purged when the bot is removed. See [PRIVACY.md](PRIVACY.md).

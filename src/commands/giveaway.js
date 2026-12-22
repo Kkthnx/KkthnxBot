@@ -8,8 +8,23 @@
 const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags, InteractionContextType } = require('discord.js');
 const Giveaway = require('../database/GiveawaySchema');
 const { parseDuration, clampTimeout, humanizeDuration } = require('../utils/duration');
-const { buildGiveawayEmbed, buildGiveawayButton, drawRerollWinners } = require('../utils/giveawayManager');
+const {
+    buildGiveawayEmbed, buildGiveawayButton, drawRerollWinners, endGiveawayNow, cancelGiveaway,
+} = require('../utils/giveawayManager');
+const { brandedEmbed, COLORS, footerFor } = require('../utils/brand');
+const { fitLines, LIMITS } = require('../utils/embedText');
 const logger = require('../utils/logger');
+
+const CANCELLED = 'That giveaway was cancelled, so no winners were drawn.';
+
+const linkTo = g => `https://discord.com/channels/${g.guildId}/${g.channelId}/${g.messageId}`;
+
+/** Why /giveaway end or cancel found nothing to act on. */
+async function whyNotRunning(guildId, messageId) {
+    const g = await Giveaway.findOne({ guildId, messageId }).lean();
+    if (!g) return 'No giveaway found for that message ID.';
+    return g.cancelled ? CANCELLED : 'That giveaway has already ended.';
+}
 
 module.exports = {
     data: new SlashCommandBuilder()
@@ -24,22 +39,34 @@ module.exports = {
             .addStringOption(o => o.setName('duration').setDescription('How long, e.g. 1h, 2d, 30m').setRequired(true))
             .addIntegerOption(o => o.setName('winners').setDescription('Number of winners (default 1)').setMinValue(1).setMaxValue(50).setRequired(false)))
         .addSubcommand(sub => sub
+            .setName('end')
+            .setDescription('End a running giveaway now and draw the winners')
+            .addStringOption(o => o.setName('message_id').setDescription('Which giveaway to end').setRequired(true).setAutocomplete(true)))
+        .addSubcommand(sub => sub
+            .setName('cancel')
+            .setDescription('Cancel a running giveaway without drawing winners')
+            .addStringOption(o => o.setName('message_id').setDescription('Which giveaway to cancel').setRequired(true).setAutocomplete(true)))
+        .addSubcommand(sub => sub
+            .setName('list')
+            .setDescription('Show the giveaways running now'))
+        .addSubcommand(sub => sub
             .setName('reroll')
             .setDescription('Reroll winners for an ended giveaway')
             .addStringOption(o => o.setName('message_id').setDescription('Which giveaway to reroll').setRequired(true).setAutocomplete(true))),
 
-    /** Offers this guild's ended giveaways, most recent first. */
+    /** Offers what the subcommand can act on: running ones to end or cancel, ended ones to reroll. */
     async autocomplete(interaction) {
         const focused = interaction.options.getFocused(true);
         if (focused.name !== 'message_id') return interaction.respond([]);
 
-        const ended = await Giveaway.find(
-            { guildId: interaction.guild.id, ended: true },
+        const reroll = interaction.options.getSubcommand() === 'reroll';
+        const found = await Giveaway.find(
+            { guildId: interaction.guild.id, ended: reroll, ...(reroll && { cancelled: { $ne: true } }) },
             { prize: 1, messageId: 1, endsAt: 1 },
-        ).sort({ endsAt: -1 }).limit(25).lean();
+        ).sort({ endsAt: reroll ? -1 : 1 }).limit(25).lean();
 
         const query = String(focused.value || '').toLowerCase();
-        return interaction.respond(ended
+        return interaction.respond(found
             .filter(g => !query || g.prize.toLowerCase().includes(query))
             .map(g => ({
                 name: g.prize.length > 90 ? `${g.prize.slice(0, 89)}…` : g.prize,
@@ -72,10 +99,49 @@ module.exports = {
             }
         }
 
+        if (sub === 'list') {
+            const running = await Giveaway.find({ guildId: interaction.guild.id, ended: false }).sort({ endsAt: 1 }).lean();
+            if (!running.length) {
+                return interaction.reply({ content: 'No giveaways are running. Start one with `/giveaway start`.', flags: MessageFlags.Ephemeral });
+            }
+            const embed = brandedEmbed({ color: COLORS.primary, footer: footerFor('Giveaways') })
+                .setTitle(`Running giveaways (${running.length})`)
+                .setDescription(fitLines(running.map((g) => {
+                    const count = `${g.entries.length} entr${g.entries.length === 1 ? 'y' : 'ies'}`;
+                    return `**${g.prize}** in <#${g.channelId}>, ends <t:${Math.floor(new Date(g.endsAt).getTime() / 1000)}:R>, ${count}, ${g.winnerCount} winner${g.winnerCount === 1 ? '' : 's'}. [Open](${linkTo(g)})`;
+                }), LIMITS.description));
+            return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+        }
+
+        if (sub === 'end' || sub === 'cancel') {
+            const messageId = interaction.options.getString('message_id').trim();
+            const guildId = interaction.guild.id;
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+            if (sub === 'cancel') {
+                const result = await cancelGiveaway(interaction.client, guildId, messageId);
+                if (!result) return interaction.editReply({ content: await whyNotRunning(guildId, messageId) });
+                const note = result.postUpdated ? '' : ' I could not update its post, so it may still look open, but nobody can enter.';
+                return interaction.editReply({ content: `Cancelled **${result.giveaway.prize}**. No winners were drawn and nobody was pinged.${note}` });
+            }
+
+            const result = await endGiveawayNow(interaction.client, guildId, messageId);
+            if (!result) return interaction.editReply({ content: await whyNotRunning(guildId, messageId) });
+            const { giveaway: g, announced } = result;
+            const outcome = {
+                sent: `The result is announced in <#${g.channelId}>.`,
+                retry: `I could not post in <#${g.channelId}> just now and will try again shortly.`,
+                failed: `I cannot post in <#${g.channelId}>, so the result was not announced there.`,
+            }[announced];
+            const winners = g.winners.length ? g.winners.map(id => `<@${id}>`).join(', ') : 'nobody, there were no valid entries';
+            return interaction.editReply({ content: `Ended **${g.prize}**. Winners: ${winners}. ${outcome}`, allowedMentions: { parse: [] } });
+        }
+
         // reroll
         const messageId = interaction.options.getString('message_id').trim();
         const existing = await Giveaway.findOne({ guildId: interaction.guild.id, messageId }).lean();
         if (!existing) return interaction.reply({ content: 'No giveaway found for that message ID.', flags: MessageFlags.Ephemeral });
+        if (existing.cancelled) return interaction.reply({ content: CANCELLED, flags: MessageFlags.Ephemeral });
         if (!existing.ended) return interaction.reply({ content: 'That giveaway hasn\'t ended yet.', flags: MessageFlags.Ephemeral });
         if (!existing.entries.length) return interaction.reply({ content: 'That giveaway had no entries to reroll.', flags: MessageFlags.Ephemeral });
 
@@ -102,7 +168,7 @@ module.exports = {
                 .catch(() => { /* post deleted, the reply below still stands */ });
         }
 
-        const link = `https://discord.com/channels/${g.guildId}/${g.channelId}/${g.messageId}`;
+        const link = linkTo(g);
         return interaction.editReply({
             content: `🔁 Rerolled **${g.prize}**, new winner${winners.length === 1 ? '' : 's'}: ${winners.map(id => `<@${id}>`).join(', ')} [giveaway](${link})`,
             allowedMentions: { users: winners },
