@@ -6,7 +6,7 @@
  */
 
 const { SlashCommandBuilder, InteractionContextType, PermissionFlagsBits, MessageFlags } = require('discord.js');
-const { openWizard, postPanel, checkSetup } = require('../../utils/bugReportManager');
+const { openWizard, postPanel, checkSetup, buildOverview, canApprove, bugSettings } = require('../../utils/bugReportManager');
 
 module.exports = {
     // One report form per member per minute keeps the forum from being flooded.
@@ -16,12 +16,21 @@ module.exports = {
         .setDescription('Report a KkthnxUI bug')
         .setContexts(InteractionContextType.Guild)
         .addSubcommand(s => s.setName('report').setDescription('Open the bug report form'))
+        .addSubcommand(s => s.setName('overview').setDescription('What is open for each game and what waits for review (reviewers)'))
         .addSubcommand(s => s.setName('panel').setDescription('Pin the how-to post with the Report a bug button (Manage Server)'))
         .addSubcommand(s => s.setName('check').setDescription('Check that reports reach the forum and GitHub for each game (Manage Server)')),
 
     async execute(interaction) {
         const sub = interaction.options.getSubcommand();
         if (sub === 'report') return openWizard(interaction);
+
+        if (sub === 'overview') {
+            if (!canApprove(interaction.member, bugSettings().approverRoleIds)) {
+                return interaction.reply({ content: 'Only Developers and Moderators can see the overview.', flags: MessageFlags.Ephemeral });
+            }
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            return interaction.editReply({ embeds: [await buildOverview(interaction.guild.id)] });
+        }
 
         if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
             return interaction.reply({ content: 'You need the Manage Server permission to do that.', flags: MessageFlags.Ephemeral });

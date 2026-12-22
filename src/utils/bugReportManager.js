@@ -14,7 +14,8 @@
  *   5. A GitHub issue draft goes to the staff review channel. Nothing reaches
  *      GitHub until a Developer or Moderator presses Approve.
  *   6. A poller watches filed issues. When one closes, the post is retagged
- *      Fixed or Closed and the reporter is told in the post.
+ *      Fixed or Closed and the reporter is told in the post. They hear again
+ *      when the release with the fix is out.
  *
  * Retail and Forever are separate addons with separate repositories, so the
  * flavor decides where an issue is filed and which reports can be duplicates.
@@ -31,6 +32,7 @@ const BugReport = require('../database/BugReportSchema');
 const BotState = require('../database/BotStateSchema');
 const { brandedEmbed, COLORS, footerFor } = require('./brand');
 const { supportSettings, allSupportSettings, productKey, PRODUCTS } = require('./features');
+const { getLatestRelease } = require('./githubReleases');
 const { latestReleases, checkVersion } = require('./addonVersions');
 const { parseInGameReport } = require('./inGameReport');
 const { readFullText } = require('./textAttachment');
@@ -466,7 +468,7 @@ function draftRow(draft, draftId) {
 async function draftPrompt(guildId, draft, draftId = '') {
     const refs = findWowheadRefs([draft.summary, draft.steps, draft.context].filter(Boolean).join('\n'));
     const [similar, latests] = await Promise.all([
-        findSimilarReports(guildId, draft.summary, refs, draft.flavor), latestReleases(),
+        findSimilarReports(guildId, draft, refs), latestReleases(),
     ]);
     const lines = [promptWithDuplicates(similar, Boolean(draft.luaError || draft.screenshotUrl))];
     const check = checkVersion(draft.flavor, draft.addonVersion, latests);
@@ -546,21 +548,27 @@ async function handlePasteButton(interaction) {
 // ---------------------------------------------------------------------------
 
 const OPEN_STATUSES = ['new', 'needs_info', 'filed'];
+// How long a fixed bug is still offered to people reporting it again.
+const FIXED_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 // Matches the /bug command cooldown, which uses the same bucket.
 const START_COOLDOWN_S = 60;
 const DUPLICATE_SCAN = 200;
 const DUPLICATE_SHOWN = 3;
 
 /**
- * Open reports whose summary shares enough words with this one, best first.
+ * Reports whose summary shares enough words with this one, best first.
  * Needs two shared words covering half of the shorter summary, so "bags" alone
  * never flags every bag report.
  */
-function rankSimilar(summary, reports, limit = DUPLICATE_SHOWN, refs = []) {
+function rankSimilar(summary, reports, limit = DUPLICATE_SHOWN, refs = [], errorAt = '') {
     const words = tokens(summary);
     const scored = [];
     for (const r of reports) {
-        // The same Wowhead quest or item outranks any word overlap.
+        // The same error line or Wowhead thing outranks any word overlap.
+        if (errorAt && r.errorAt === errorAt) {
+            scored.push({ report: r, score: 3 });
+            continue;
+        }
         if (sharedRef(refs, r.gameRefs)) {
             scored.push({ report: r, score: 2 });
             continue;
@@ -576,13 +584,16 @@ function rankSimilar(summary, reports, limit = DUPLICATE_SHOWN, refs = []) {
     return scored.sort((a, b) => b.score - a.score).slice(0, limit).map(s => s.report);
 }
 
-async function findSimilarReports(guildId, summary, refs, flavor) {
+async function findSimilarReports(guildId, draft, refs) {
     try {
         const open = await BugReport.find(
-            { guildId, flavor: { $in: sameAddonFlavors(flavor) }, status: { $in: OPEN_STATUSES }, threadId: { $ne: null } },
-            { number: 1, summary: 1, threadId: 1, gameRefs: 1 },
+            {
+                guildId, flavor: { $in: sameAddonFlavors(draft.flavor) }, threadId: { $ne: null },
+                $or: [{ status: { $in: OPEN_STATUSES } }, { status: 'fixed', fixedAt: { $gt: new Date(Date.now() - FIXED_LOOKBACK_MS) } }],
+            },
+            { number: 1, summary: 1, threadId: 1, gameRefs: 1, errorAt: 1, status: 1, shippedIn: 1 },
         ).sort({ createdAt: -1 }).limit(DUPLICATE_SCAN).lean();
-        return rankSimilar(summary, open, DUPLICATE_SHOWN, refs);
+        return rankSimilar(draft.summary, open, DUPLICATE_SHOWN, refs, errorOrigin(draft.luaError).errorAt);
     } catch (err) {
         // A failed lookup must never block filing a report.
         logger.warn(`[BUG] Duplicate check failed: ${err.message}`);
@@ -613,13 +624,19 @@ async function findRelatedReports(report) {
     }
 }
 
+/** Where the fix of a similar report stands. Empty while it is open. */
+function fixState(report) {
+    if (report.status !== 'fixed') return '';
+    return report.shippedIn ? ` (fixed in ${report.shippedIn}, update to get it)` : ' (fixed, comes with the next release)';
+}
+
 function promptWithDuplicates(similar, complete = false) {
     const lines = [complete
         ? 'Your report is ready to post.'
         : 'Almost done. Do you have the Lua error text or a screenshot? Reports without either are tagged Needs Info.'];
     if (similar.length) {
-        lines.push('', 'These open reports look similar. If one is your bug, add your details in its post instead of filing a new one:');
-        for (const r of similar) lines.push(`• Bug #${r.number}, <#${r.threadId}>`);
+        lines.push('', 'These reports look similar. If one is your bug, add your details in its post instead of filing a new one:');
+        for (const r of similar) lines.push(`• Bug #${r.number}, <#${r.threadId}>${fixState(r)}`);
         lines.push('-# Not the same? Carry on below.');
     }
     return lines.join('\n');
@@ -943,7 +960,10 @@ async function syncFiledIssues(client) {
             continue;
         }
         const status = statusForClosedIssue(state.stateReason);
-        const done = await BugReport.findOneAndUpdate({ _id: report._id, status: 'filed' }, { status }).lean();
+        // GitHub's own time, because a release can come out between the issue
+        // closing and this check noticing.
+        const change = status === 'fixed' ? { status, fixedAt: state.closedAt || new Date() } : { status };
+        const done = await BugReport.findOneAndUpdate({ _id: report._id, status: 'filed' }, change).lean();
         if (!done) continue;
         const guild = client.guilds.cache.get(report.guildId);
         const note = status === 'fixed'
@@ -951,6 +971,27 @@ async function syncFiledIssues(client) {
             : `<@${report.reporterId}> the GitHub issue for this report was closed without a fix. Staff may add a note here.`;
         if (guild) await setThreadState(guild, { ...report, status }, note);
         logger.info(`[BUG] #${report.number} marked ${status} from GitHub.`);
+    }
+}
+
+/**
+ * Tells reporters when a full release comes out after their bug was fixed.
+ * Marked before the post goes out, so nobody is ever told twice.
+ */
+async function announceShippedFixes(client) {
+    const waiting = await BugReport.find({
+        guildId: { $in: [...client.guilds.cache.keys()] }, status: 'fixed', shippedIn: null, fixedAt: { $ne: null },
+    }).sort({ fixedAt: 1 }).limit(SYNC_BATCH).lean();
+
+    for (const report of waiting) {
+        const settings = supportSettings(process.env, report.flavor);
+        const release = await getLatestRelease(settings.repo).catch(() => null);
+        if (!release?.publishedAt || release.publishedAt <= report.fixedAt) continue;
+        const done = await BugReport.findOneAndUpdate({ _id: report._id, shippedIn: null }, { shippedIn: release.tag }).lean();
+        const guild = done && client.guilds.cache.get(report.guildId);
+        if (!guild) continue;
+        await setThreadState(guild, report, `<@${report.reporterId}> **${settings.productName} ${release.tag}** is out and should have the fix. Get it here: ${release.url || settings.curseforgeUrl}\nStill broken after updating? Say so in this post.`);
+        logger.info(`[BUG] #${report.number} shipped in ${settings.productName} ${release.tag}.`);
     }
 }
 
@@ -968,13 +1009,18 @@ async function handleThreadDelete(thread, env = process.env) {
     return Boolean(res && res.modifiedCount);
 }
 
+async function syncReports(client) {
+    await syncFiledIssues(client);
+    await announceShippedFixes(client);
+}
+
 function startIssueSync(client) {
     if (!hasToken()) {
         logger.info('[BUG] GITHUB_TOKEN not set, GitHub issue sync is off.');
         return null;
     }
     return startPolling({
-        name: 'BUG_SYNC', task: () => syncFiledIssues(client), intervalMs: SYNC_INTERVAL_MS, immediate: true, delayMs: 60 * 1000,
+        name: 'BUG_SYNC', task: () => syncReports(client), intervalMs: SYNC_INTERVAL_MS, immediate: true, delayMs: 60 * 1000,
     });
 }
 
@@ -1018,6 +1064,42 @@ async function postPanel(guild) {
     const thread = await forum.threads.create({ name: 'How to report a bug', message: buildPanelPost() });
     await thread.pin().catch(err => logger.warn(`[BUG] Could not pin the panel post: ${err.message}`));
     return { thread };
+}
+
+const OVERVIEW_SCAN = 500;
+const OVERVIEW_WAITING = 10;
+const OVERVIEW_MODULES = 5;
+
+/** What is open for each game, what waits for review longest, and which modules hurt. */
+async function buildOverview(guildId) {
+    const open = await BugReport.find(
+        { guildId, status: { $in: OPEN_STATUSES } },
+        { number: 1, flavor: 1, status: 1, module: 1, threadId: 1, createdAt: 1 },
+    ).sort({ createdAt: 1 }).limit(OVERVIEW_SCAN).lean();
+
+    const embed = brandedEmbed({ color: COLORS.hype, footer: footerFor('Bug reports') }).setTitle('Open bug reports');
+    if (!open.length) return embed.setDescription('Nothing is open.');
+
+    for (const [flavor, label] of Object.entries(FLAVORS)) {
+        const mine = open.filter(r => productKey(r.flavor) === flavor);
+        const count = status => mine.filter(r => r.status === status).length;
+        const modules = new Map();
+        for (const r of mine) if (r.module) modules.set(r.module, (modules.get(r.module) || 0) + 1);
+        const top = [...modules].sort((a, b) => b[1] - a[1]).slice(0, OVERVIEW_MODULES).map(([m, n]) => `${m} ${n}`);
+        embed.addFields({
+            name: `${label}, ${mine.length} open`,
+            value: `To review ${count('new')}, needs info ${count('needs_info')}, on GitHub ${count('filed')}${top.length ? `\nMost errors: ${top.join(', ')}` : ''}`.slice(0, 1024),
+        });
+    }
+    const waiting = open.filter(r => r.status === 'new').slice(0, OVERVIEW_WAITING);
+    if (waiting.length) {
+        embed.addFields({
+            name: 'Waiting for review longest',
+            value: waiting.map(r => `#${r.number} ${r.threadId ? `<#${r.threadId}>` : ''} <t:${Math.floor(new Date(r.createdAt).getTime() / 1000)}:R>`).join('\n').slice(0, 1024),
+        });
+    }
+    if (open.length === OVERVIEW_SCAN) embed.setDescription(`Counting the oldest ${OVERVIEW_SCAN} only.`);
+    return embed;
 }
 
 const FORUM_NEEDS = ['ViewChannel', 'SendMessages', 'SendMessagesInThreads', 'ManageThreads', 'EmbedLinks', 'AttachFiles', 'ReadMessageHistory'];
@@ -1084,5 +1166,5 @@ module.exports = {
     buildMainModal, buildExtraModal, buildPanelPost, buildReportMessage, buildReviewMessage, imageExtension,
     openWizard, handleBugButton, handleBugModal, handleReview, syncFiledIssues, startIssueSync, postPanel,
     rankSimilar, promptWithDuplicates, errorOrigin, enrichReport, contextLines, relatedReason, findRelatedReports, githubFailureHint, extrasFromReply, noteBugReply, handleThreadDelete, START_COOLDOWN_S,
-    reportRepo, sameAddonFlavors, draftFromPaste, offerPastedReport, draftPrompt, createPost, fileReport, checkSetup,
+    reportRepo, sameAddonFlavors, draftFromPaste, offerPastedReport, draftPrompt, createPost, fileReport, checkSetup, announceShippedFixes, buildOverview,
 };
